@@ -1,0 +1,19 @@
+# OS
+.DS_Store
+Thumbs.db
+
+# Editor
+*.swp
+*.swo
+*~
+.idea/
+.vscode/
+
+# Obsidian
+.obsidian/
+
+# raw 中的大文件（按需取消注释）
+# raw/assets/
+
+# outputs（如果包含临时文件）
+outputs/tmp/
