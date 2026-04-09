@@ -33,11 +33,32 @@ confidence: high | medium | low
 
 ## 操作
 
-**Ingest**：读 `raw/` 中的源 → 提取关键信息，与用户讨论要点 → 创建 source 摘要页 → 更新相关 entity/concept 页（单个源可能影响 10-15 个 wiki 页面）→ 更新 `wiki/index.md` → 追加 `wiki/log.md`
+### Ingest（摄入）
 
-**Query**：先读 `wiki/index.md` 定位相关页面（中等规模 ~100 源、~数百页面时 index 足够）→ 读相关页 → 综合回答并标注 `[[]]` 来源 → 有价值的回答创建 query 页存入 wiki（好的回答不应消失在聊天记录中）
+```
+用户放入 raw/ 文件 → Qwen CLI 预处理（快速摘要 + 提取实体/概念）→
+Claude 深度整合（交叉引用、更新关联页面）→ 自动更新 index.md → 追加 log.md
+```
 
-**Lint**：检测矛盾声明、孤立页面（无 inbound 链接）、重要概念缺少独立页面、缺失交叉引用、过时信息、可通过网络搜索填补的数据缺口
+- 预处理：`./scripts/qwen-ingest.sh raw/xxx.md`（Qwen CLI，快速低成本）
+- 深度整合由 Claude 完成：创建 source 页、更新 entity/concept 页、处理矛盾
+- 单个源可能影响 10-15 个 wiki 页面
+
+### Query（查询）
+
+先读 `wiki/index.md` 定位（中等规模 ~100 源、~数百页面时足够）→ 读相关页 → 综合回答并标注 `[[]]` 来源 → 有价值的回答创建 query 页存入 wiki
+
+### Lint（健康检查）
+
+```
+lint-wiki.py（机械：frontmatter、孤立页面、断链）→
+Qwen CLI 语义初筛（矛盾、过时、缺失引用）→
+Claude 复核并修复
+```
+
+- 机械层：git pre-commit 自动触发
+- 语义初筛：`./scripts/qwen-lint.sh`（Qwen CLI）
+- 深度修复由 Claude 完成
 
 ## 索引与日志
 
@@ -45,15 +66,20 @@ confidence: high | medium | low
 
 `wiki/log.md`：追加式操作记录，不修改旧条目。格式 `## [YYYY-MM-DD] ingest | 源标题`（可用 `grep "^## \[" log.md | tail -5` 快速查看最近操作）
 
-## 自动化脚本
+## 自动化
 
-- `python3 scripts/update-index.py` — 扫描 wiki frontmatter 重新生成 index.md（机械操作，无需 LLM）
-- `python3 scripts/lint-wiki.py` — 校验 frontmatter、检测孤立页面和断链
-- git pre-commit hook 已配置：wiki/ 有变更时自动运行 lint-wiki.py
+| 工具 | 功能 | 触发方式 |
+|------|------|---------|
+| `scripts/lint-wiki.py` | 校验 frontmatter、孤立页面、断链 | git pre-commit 自动 |
+| `scripts/update-index.py` | 从 frontmatter 生成 index.md | git pre-commit 自动 |
+| `scripts/qwen-ingest.sh` | Qwen 快速摘要 + 提取实体/概念 | ingest 时手动调用 |
+| `scripts/qwen-lint.sh` | Qwen 语义初筛（矛盾、过时） | lint 时手动调用 |
+
+分工原则：Qwen 做初筛和格式化（快、便宜），Claude 做深度整合和判断（准、贵）。
 
 ## 约定
 
 - 全中文内容，技术术语保留英文原文；文件名用中文
 - 内部链接用 `[[]]` 双链格式
 - `raw/` 中文件不可修改
-- 每次 ingest/query 后运行 `update-index.py` 并手动更新 log.md
+- 每次 ingest/query 后手动更新 log.md（index.md 由 git hook 自动更新）
