@@ -29,7 +29,7 @@ def main():
 
     for f in glob.glob(f"{WIKI_DIR}/*.md"):
         name = os.path.basename(f)
-        if name in ("index.md", "log.md"):
+        if name in ("index.md", "log.md", "tags.md"):
             continue
         wiki_files.add(name)
         fm, content = parse_frontmatter(f)
