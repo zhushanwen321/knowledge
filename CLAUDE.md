@@ -73,8 +73,9 @@ confidence: high | medium | low
     ↓
 ┌─────────────────────────────────────────┐
 │ 阶段 3：索引与日志更新                     │
-│ 1. 追加 log.md：## [YYYY-MM-DD] ingest |  │
-│    源标题（多个源则分别追加）               │
+│ 1. 追加 log/YYYY-MM.md：                  │
+│    ## [YYYY-MM-DD] ingest | 源标题         │
+│    （多个源则分别追加）                     │
 │ 2. 触发 update-index.py 更新 index.md    │
 │    （git pre-commit hook 自动执行）       │
 │ 3. 用户验收检查：                        │
@@ -129,7 +130,7 @@ confidence: high | medium | low
   - [ ] 标注冲突或创建 comparison 页
 
 - [ ] **索引与日志**
-  - [ ] 追加 log.md 条目
+  - [ ] 追加 log/YYYY-MM.md 条目
   - [ ] 确认 index.md 已更新
   - [ ] 用户验收确认
 ```
@@ -229,7 +230,7 @@ confidence: high | medium | low
   - [ ] 填写完整 frontmatter
   - [ ] 添加相关页面双链
   - [ ] 更新 index.md
-  - [ ] 追加 log.md
+  - [ ] 追加 log/YYYY-MM.md
 ```
 
 ### Lint（健康检查）
@@ -315,7 +316,7 @@ confidence: high | medium | low
 - [ ] **验证**
   - [ ] 重新运行 lint-wiki.py
   - [ ] 确认无新增问题
-  - [ ] 追加 log.md 记录
+  - [ ] 追加 log/YYYY-MM.md 记录
 ```
 
 ### Edit（编辑）
@@ -358,7 +359,7 @@ confidence: high | medium | low
 │ 1. 运行 lint-wiki.py 验证                │
 │ 2. 向用户展示修改结果                     │
 │ 3. 用户确认或要求调整                     │
-│ 4. 追加 log.md                           │
+│ 4. 追加 log/YYYY-MM.md                     │
 └─────────────────────────────────────────┘
 ```
 
@@ -392,7 +393,7 @@ confidence: high | medium | low
   - [ ] 运行 lint-wiki.py
   - [ ] 向用户展示修改结果
   - [ ] 用户确认
-  - [ ] 追加 log.md
+  - [ ] 追加 log/YYYY-MM.md
 ```
 
 ### Maintenance（维护）
@@ -505,14 +506,18 @@ confidence: high | medium | low
   - [ ] 运行 update-index.py
   - [ ] 向用户展示变更摘要
   - [ ] 用户确认
-  - [ ] 追加 log.md
+  - [ ] 追加 log/YYYY-MM.md
 ```
 
 ## 索引与日志
 
 `wiki/index.md`：内容目录，按页面类型分组，每页一行（链接 + 一句话摘要）。每次 ingest/query 后更新。查询时先读 index 定位再深入。
 
-`wiki/log.md`：追加式操作记录，不修改旧条目。格式 `## [YYYY-MM-DD] ingest | 源标题`（可用 `grep "^## \[" log.md | tail -5` 快速查看最近操作）
+`wiki/log/`：追加式操作记录，按年月拆分文件（如 `2026-04.md`），不修改旧条目。
+- 文件格式：`wiki/log/YYYY-MM.md`
+- 条目格式：`## [YYYY-MM-DD] ingest | 源标题`
+- 快速查看：`grep "^## \[" wiki/log/2026-04.md | tail -5`
+- 新月份自动创建新文件
 
 ## 自动化
 
@@ -527,12 +532,29 @@ confidence: high | medium | low
 
 ## 约定
 
+### Mermaid 图表规范
+
+**Obsidian 兼容性要求**：
+- Mermaid 代码块内的节点文本中**不能使用**标准 Markdown 标记（如 `**粗体**`、`*斜体*`、`[[内部链接]]`）
+- Obsidian 的 Mermaid 渲染器不支持节点内的 Markdown 语法和双链
+- 节点文本应使用纯文本，需要强调时用纯文字标注，如 `[重要]`、`(核心)` 等
+- 如需在图中标注内部链接关系，应在图外文字说明中标注，而非直接写在节点文本中
+
+**示例**：
+```markdown
+❌ 错误：node1["**核心模块**"] 
+❌ 错误：node1["[[权限系统]]"]
+
+✅ 正确：node1["核心模块"]
+✅ 正确：node1["权限系统（详见权限系统文档）"]
+```
+
 ### 内容规范
 
 - 全中文内容，技术术语保留英文原文；文件名用中文
 - 内部链接用 `[[]]` 双链格式
 - `raw/` 中文件不可修改
-- 每次 ingest/query/edit 后手动更新 log.md（index.md 由 git hook 自动更新）
+- 每次 ingest/query/edit 后手动追加 log/YYYY-MM.md（index.md 由 git hook 自动更新）
 
 ### Tag 规范
 
@@ -559,8 +581,8 @@ confidence: high | medium | low
 
 ### 操作后更新
 
-| 操作 | index.md | log.md | tags.md |
-|------|---------|--------|---------|
+| 操作 | index.md | log/YYYY-MM.md | tags.md |
+|------|---------|-----------|---------|
 | Ingest | ✅ 自动 | ✅ 手动 | ✅ 自动（脚本扫描） |
 | Query | ✅ 自动（如创建 query 页面） | ✅ 手动（如创建 query 页面） | ✅ 自动 |
 | Lint | ✅ 自动 | ✅ 手动 | ✅ 自动 |
