@@ -7,442 +7,439 @@
 
 ## 一、页面架构总览
 
-Chat 页面是整个 TUI 的核心交互区域，采用 **SplitPane 分栏 + 底部编辑器** 的三段式布局：
+Chat 页面是用户与 AI Agent 交互的核心界面。整体采用 **SplitPaneLayout 分栏布局**，由三个区域拼合而成：
 
 ```mermaid
 graph TB
-    subgraph "App Model (tui.go)"
-        AM["appModel"]
-        AM --> |overlay| PD["PermissionDialog"]
-        AM --> |overlay| SD["SessionDialog"]
-        AM --> |overlay| MD["ModelDialog"]
-        AM --> |overlay| QD["QuitDialog"]
-        AM --> |overlay| HD["HelpDialog"]
+    subgraph "chatPage"
+        SPL["SplitPaneLayout"]
+        SPL --> |left 70%| LC["Container: messagesCmp"]
+        SPL --> |right 30%| RC["Container: sidebarCmp (lazy)"]
+        SPL --> |bottom 10%| EC["Container: editorCmp"]
     end
 
-    subgraph "Chat Page (page/chat.go)"
-        CP["chatPage"]
-        CP --> SPL["SplitPaneLayout"]
-        SPL --> |left 70%| MC["Messages Container"]
-        SPL --> |right 30%| SC["Sidebar Container (dynamic)"]
-        SPL --> |bottom 10%| EC["Editor Container"]
-        CP -.overlay.-> CD["CompletionDialog"]
-    end
-
-    MC --> ML["messagesCmp (viewport)"]
-    EC --> ED["editorCmp (textarea)"]
-    SC --> SB["sidebarCmp"]
-
-    AM --> CP
+    LC --> |padding 1,1,0,1| ML["messagesCmp"]
+    EC --> |border top| ED["editorCmp"]
+    RC --> |padding 1,1,1,1| SB["sidebarCmp"]
 ```
 
-布局比例由 `splitPaneLayout` 的两个比率控制：
-- `ratio = 0.7`：左侧消息区占 70%，右侧 Sidebar 占 30%
-- `verticalRatio = 0.9`：上方内容区占 90%，底部编辑器占 10%
+布局由两个比率控制：
+- `ratio = 0.7`：水平分割，左侧消息区 70%，右侧 Sidebar 30%
+- `verticalRatio = 0.9`：垂直分割，上方内容区 90%，底部编辑器 10%
 
-**精妙之处**：Sidebar 是**动态挂载**的。初始状态下右侧面板为空（`ClearRightPanel`），仅当用户选择 Session 后才通过 `SetRightPanel()` 挂载 `sidebarCmp`。这避免了无数据时的空白渲染。
-
-```go
-// page/chat.go — 动态挂载 Sidebar
-func (p *chatPage) setSidebar() tea.Cmd {
-    sidebarContainer := layout.NewContainer(
-        chat.NewSidebarCmp(p.session, p.app.History),
-        layout.WithPadding(1, 1, 1, 1),
-    )
-    return tea.Batch(p.layout.SetRightPanel(sidebarContainer), sidebarContainer.Init())
-}
-```
-
----
-
-## 二、消息渲染组件体系
-
-消息渲染链路分为三层：`message.Message` -> `uiMessage` -> 渲染字符串。
-
-### 2.1 消息类型体系
-
-```mermaid
-classDiagram
-    class uiMessage {
-        +string ID
-        +uiMessageType messageType
-        +int position
-        +int height
-        +string content
-    }
-    class uiMessageType {
-        <<enumeration>>
-        userType
-        assistantType
-        toolType
-    }
-    class message.Message {
-        +string ID
-        +Role role
-        +string content
-        +ToolCalls[] toolCalls
-        +ToolResults[] toolResults
-    }
-
-    message.Message --> uiMessage : render into
-    uiMessageType <.. uiMessage
-```
-
-### 2.2 用户消息渲染
-
-用户消息通过 `renderUserMessage` 处理，核心特征：
-
-- **左侧粗边框**标识消息边界，使用 `Secondary` 色（与 AI 消息的 `Primary` 色区分）
-- **Markdown 渲染**：通过 `styles.GetMarkdownRenderer(width)` 按宽度自适应
-- **附件行**：在消息下方水平排列附件标签，文件名超过 10 字符截断为 `xxx...`
-
-```go
-// message.go — 用户消息渲染
-func renderUserMessage(msg message.Message, isFocused bool, width int, position int) uiMessage {
-    style := styles.BaseStyle().
-        BorderLeft(true).
-        BorderForeground(t.Secondary()).    // 用户消息 = 辅色
-        BorderStyle(lipgloss.ThickBorder())
-    // ...
-    parts := []string{
-        styles.ForceReplaceBackgroundWithLipgloss(
-            toMarkdown(msg.Content().String(), isFocused, width), t.Background()),
-    }
-    // 附件行
-    if len(styledAttachments) > 0 {
-        parts = append(parts, attachmentContent)
-    }
-}
-```
-
-### 2.3 AI 消息渲染
-
-AI 消息渲染是最复杂的，因为需要处理**思考内容 + 正文 + 工具调用链**：
+### 组件层次
 
 ```mermaid
 graph TD
-    AM["Assistant Message"] --> TC1{"Has Thinking?"}
-    TC1 --> |Yes| TH["渲染 Thinking Content"]
-    TC1 --> |No| TB["渲染正文内容"]
-    TH --> TB
-    TB --> TCC["遍历 ToolCalls"]
-    TCC --> TCI["渲染每个 ToolCall"]
-    TCI --> TF{"ToolCall.Finished?"}
-    TF --> |No| WP["显示 Working 状态"]
-    TF --> |Yes| TR["查找 ToolResult"]
-    TR --> RTR{"有 Result?"}
-    RTR --> |Yes| RT["渲染工具输出"]
-    RTR --> |No| WT["Waiting for response..."]
-    TCI --> NTC{"Name == AgentTool?"}
-    NTC --> |Yes| SUB["递归渲染子任务消息"]
+    CP["chatPage"] --> SPL["SplitPaneLayout"]
+    SPL --> LC["Container (left)"]
+    SPL --> RC["Container (right, lazy)"]
+    SPL --> BC["Container (bottom)"]
+
+    LC --> MS["messagesCmp"]
+    MS --> VP["viewport.Model"]
+    MS --> SP["spinner.Model"]
+
+    RC --> SB["sidebarCmp"]
+
+    BC --> ED["editorCmp"]
+    ED --> TA["textarea.Model"]
+
+    CP --> CD["CompletionDialog (overlay)"]
 ```
 
-关键渲染逻辑：
+### Container 装饰器
+
+`Container` 是一个装饰器模式的包装层，职责单一：管理 padding 和 border。内容组件只负责自己的渲染逻辑，尺寸由 Container 在 `SetSize` 时扣除 padding/border 后传入。
 
 ```go
-// message.go — AI 消息渲染流程
-func renderAssistantMessage(...) []uiMessage {
-    // 1. 渲染思考内容
-    if thinking && thinkingContent != "" {
-        content = renderMessage(thinkingContent, false, ...)
-    }
-
-    // 2. 渲染正文（完成或有输出时）
-    if content != "" || (finished && finishData.Reason == EndTurn) {
-        content = renderMessage(content, false, true, width, info...)
-        messages = append(messages, uiMessage{...})
-    }
-
-    // 3. 渲染每个工具调用
-    for i, toolCall := range msg.ToolCalls() {
-        toolCallContent := renderToolMessage(toolCall, ...)
-        messages = append(messages, toolCallContent)
-    }
-    return messages
-}
+// container.go — 尺寸计算时自动扣除装饰空间
+contentWidth := max(0, width - horizontalSpace)
+contentHeight := max(0, height - verticalSpace)
 ```
 
-**一个 `message.Message` 可能产生多个 `uiMessage`**：正文 1 个 + N 个工具调用各 1 个。这是因为工具调用需要独立展示参数和结果。
-
-### 2.4 工具调用消息渲染
-
-工具消息的设计最为精巧，支持**嵌套渲染**（Task 工具的子任务）和**三种状态**：
-
-| 状态 | 渲染内容 |
-|------|----------|
-| `!Finished` | 工具名 + 动态状态文本（"Building command..."） |
-| `Finished, 有 Result` | 工具名 + 参数摘要 + 渲染后的结果 |
-| `Finished, 无 Result` | "Waiting for response..." |
-
-**工具参数摘要**：`renderToolParams` 将 JSON 参数反序列化后提取关键字段，如 Bash 命令首行、文件路径等，避免在终端显示大段 JSON。
-
-**结果高度截断**：`maxResultHeight = 10` 行，防止大型输出撑破布局。
-
-```go
-// message.go — 工具结果高度截断
-func truncateHeight(content string, height int) string {
-    lines := strings.Split(content, "\n")
-    if len(lines) > height {
-        return strings.Join(lines[:height], "\n")
-    }
-    return content
-}
-```
-
-**工具名本地化**：
-
-```go
-func toolName(name string) string {
-    switch name {
-    case agent.AgentToolName:  return "Task"
-    case tools.BashToolName:   return "Bash"
-    case tools.EditToolName:   return "Edit"
-    case tools.FetchToolName:  return "Fetch"
-    // ...
-    }
-    return name
-}
-```
+每个 Container 在 View() 时将 border/padding 主题色也统一处理（`BorderForeground(t.BorderNormal())`、`Background(t.Background())`），子组件无需感知全局主题色。
 
 ---
 
-## 三、消息流式更新机制
+## 二、Sidebar：会话元信息面板
 
-这是整个聊天页面**最核心的架构设计**。更新链路如下：
-
-```mermaid
-sequenceDiagram
-    participant LLM as LLM Agent
-    participant PS as PubSub
-    participant MC as messagesCmp
-    participant VP as Viewport
-    participant UI as Terminal
-
-    LLM->>PS: pubsub.Event[message.Message]
-    PS->>MC: UpdatedEvent / CreatedEvent
-    MC->>MC: 更新 messages 列表
-    MC->>MC: delete(cachedContent, msg.ID)
-    MC->>MC: renderView()
-    MC->>VP: viewport.SetContent(...)
-    MC->>VP: viewport.GotoBottom()
-    VP->>UI: 刷新视图
-```
-
-### 3.1 PubSub 驱动
-
-消息更新完全依赖 **PubSub 事件系统**，而非轮询：
+Sidebar 并非常驻组件。初始状态下右侧面板为空，仅当用户发送第一条消息（自动创建 Session）时才通过 `SetRightPanel()` 挂载，Session 清除时卸载。
 
 ```go
-// list.go — PubSub 消息处理
-case pubsub.Event[message.Message]:
-    needsRerender := false
-    if msg.Type == pubsub.CreatedEvent {
-        // 新消息创建：追加到列表末尾
-        m.messages = append(m.messages, msg.Payload)
-        delete(m.cachedContent, m.currentMsgID)
-        m.currentMsgID = msg.Payload.ID
-        needsRerender = true
-    } else if msg.Type == pubsub.UpdatedEvent {
-        // 消息更新：替换已有消息（流式内容更新）
-        for i, v := range m.messages {
-            if v.ID == msg.Payload.ID {
-                m.messages[i] = msg.Payload
-                delete(m.cachedContent, msg.Payload.ID)
-                needsRerender = true
-                break
-            }
-        }
-    }
-    if needsRerender {
-        m.renderView()
-        // 仅对新消息或最后一条消息的更新自动滚底
-        if msg.Type == pubsub.CreatedEvent ||
-            msg.Payload.ID == m.messages[len(m.messages)-1].ID {
-            m.viewport.GotoBottom()
-        }
+// page/chat.go — 首条消息触发 Sidebar 挂载
+case chat.SessionSelectedMsg:
+    if p.session.ID == "" {
+        cmd := p.setSidebar()  // 首次选中 Session 时挂载
     }
 ```
 
-**精妙之处**：
-- `CreatedEvent`：Agent 流式输出时，每次有新 chunk 会创建新消息
-- `UpdatedEvent`：消息内容更新（如工具结果返回）
-- **滚动策略**：仅新消息或最后一条消息更新时自动滚底，用户手动翻阅时不强制回底
+### Sidebar 渲染内容
 
-### 3.2 渲染缓存机制
+Sidebar 垂直排列四个区域：
 
-`cachedContent` 是按消息 ID 的渲染结果缓存：
+```mermaid
+graph TB
+    SB["sidebarCmp.View()"] --> HD["header: logo + repo URL + cwd"]
+    SB --> SS["sessionSection: Session Title"]
+    SB --> LS["lspsConfigured: LSP 配置列表"]
+    SB --> MF["modifiedFiles: 文件变更统计"]
+```
+
+**文件变更统计** 是 Sidebar 的核心价值。它通过 `history.Service` 追踪当前 Session 内的文件修改：
+
+- `loadModifiedFiles`：对比每个文件的 `InitialVersion` 与最新版本，调用 `diff.GenerateDiff` 计算增删行数
+- `processFileChanges`：增量更新，收到 `pubsub.Event[history.File]` 时只处理变更文件，而非全量重载
+- 文件路径去除工作目录前缀，显示为相对路径
+- 变更统计用绿色 `+N` / 红色 `-N` 标注
+
+```go
+// sidebar.go — 增量处理文件变更
+func (m *sidebarCmp) processFileChanges(ctx context.Context, file history.File) {
+    if file.Version == history.InitialVersion {
+        return
+    }
+    // 对比 initial 版本，计算 diff
+    _, additions, removals := diff.GenerateDiff(initialVersion.Content, file.Content, file.Path)
+    // 内容回退到初始版本时自动移除
+    if additions == 0 && removals == 0 {
+        delete(m.modFiles, displayPath)
+    }
+}
+```
+
+Sidebar 通过 PubSub 订阅 `history.File` 事件实现实时更新，每次处理完事件后返回一个新的订阅命令继续监听，形成事件循环。
+
+---
+
+## 三、消息列表（messagesCmp）
+
+### 数据结构
+
+```go
+type messagesCmp struct {
+    app           *app.App
+    messages      []message.Message      // 数据源：消息列表
+    uiMessages    []uiMessage            // 渲染层：UI 消息列表
+    cachedContent map[string]cacheItem   // 按消息 ID 缓存渲染结果
+    viewport      viewport.Model         // bubbles/viewport 处理滚动
+    spinner       spinner.Model          // Agent 工作状态指示器
+    currentMsgID  string                 // 当前聚焦的消息 ID
+    rendering     bool                   // 后台渲染中标记
+}
+```
+
+**一对多关系**：一条 `message.Message` 在 UI 层展开为多条 `uiMessage`。例如一条包含 3 个 ToolCall 的 Assistant 消息会产生 4 条 uiMessage（正文 + 3 个工具调用），每条可独立缓存、独立定位。
+
+### 渲染缓存机制
+
+缓存以消息 ID 为 key，存储该消息对应的所有 `uiMessage` 及其渲染时的宽度：
 
 ```go
 type cacheItem struct {
-    width   int
-    content []uiMessage
-}
-
-// 渲染前先检查缓存
-if cache, ok := m.cachedContent[msg.ID]; ok && cache.width == m.width {
-    m.uiMessages = append(m.uiMessages, cache.content...)
-    continue  // 命中缓存，跳过渲染
+    width   int           // 渲染时的宽度，用于判断缓存是否失效
+    content []uiMessage   // 该消息的所有 UI 渲染结果
 }
 ```
 
-**缓存失效时机**：
-1. 消息被 PubSub 更新时 → `delete(cachedContent, msg.ID)`
-2. 主题切换时 → `delete(cachedContent, msg.ID)` for all messages
-3. 窗口宽度变化 → `rerender()` 清空全部缓存
-4. 新消息追加时 → `delete(cachedContent, lastMsgID)` 清除最后一条的缓存（因为可能合并）
+**缓存失效策略**：
 
-**渲染在后台 Goroutine 中进行**：
+| 触发场景 | 失效范围 |
+|---------|---------|
+| PubSub UpdatedEvent | 仅 `delete(cachedContent, msg.ID)` |
+| PubSub CreatedEvent | 删除前一条消息缓存 + 当前消息缓存 |
+| 主题切换 `ThemeChangedMsg` | 全量清空（`rerender()`） |
+| 窗口宽度变化 `SetSize` | 全量清空（`rerender()`） |
+| Session Summary 更新 | 仅删除 Summary 对应消息的缓存 |
+| 子任务工具调用更新 | 删除包含该 ToolCall 的父消息缓存 |
+
+缓存命中时直接跳过渲染，将缓存的 `[]uiMessage` 追加到 `uiMessages` 列表。宽度检查保证 resize 后不会使用过期布局。
+
+### 消息列表的三种视图状态
 
 ```go
-func (m *messagesCmp) SetSession(session session.Session) tea.Cmd {
-    m.rendering = true
-    return func() tea.Msg {
-        m.renderView()           // 在命令函数中同步渲染
-        return renderFinishedMsg{} // 完成后发送消息触发 UI 更新
+func (m *messagesCmp) View() string {
+    if m.rendering {
+        // 状态 1：后台加载中 → "Loading..." + spinner
     }
+    if len(m.messages) == 0 {
+        // 状态 2：空会话 → 初始屏幕（logo + LSP 配置）
+    }
+    // 状态 3：正常对话 → viewport + working + help
 }
 ```
-
-渲染期间显示 "Loading..." 和 spinner，避免界面冻结。
 
 ---
 
-## 四、聊天页面与主应用的交互
+## 四、消息渲染策略
 
-### 4.1 消息发送流程
+### 4.1 渲染流程
+
+`renderView()` 遍历所有消息，按角色分支渲染：
 
 ```mermaid
-sequenceDiagram
-    participant ED as Editor
-    participant CP as ChatPage
-    participant CA as CoderAgent
-    participant MS as MessageService
-    participant PS as PubSub
-    participant MC as MessagesCmp
-
-    ED->>CP: SendMsg{Text, Attachments}
-    CP->>CP: session.ID == "" ? Create Session
-    CP->>CA: agent.Run(sessionID, text, attachments...)
-    CA->>MS: 创建 User Message
-    CA->>MS: 流式生成 Assistant Message
-    MS->>PS: pubsub.Event[message.Message]
-    PS->>MC: 更新消息列表
-    MC->>MC: renderView() + GotoBottom()
+graph TD
+    RV["renderView()"] --> LOOP["遍历 messages"]
+    LOOP --> CK{"缓存命中?"}
+    CK --> |Yes| APP["追加缓存内容"]
+    CK --> |No| ROLE{"msg.Role?"}
+    ROLE --> |User| RU["renderUserMessage()"]
+    ROLE --> |Assistant| RA["renderAssistantMessage()"]
+    RU --> CACHE["写入缓存"]
+    RA --> CACHE
+    CACHE --> APP
+    APP --> SET["viewport.SetContent()"]
 ```
 
-### 4.2 Session 生命周期
+### 4.2 用户消息渲染
+
+用户消息通过 `renderMessage` 生成，视觉特征：
+- 左侧 ThickBorder，颜色为 `Secondary`（与 AI 消息的 `Primary` 区分）
+- 内容经 Markdown 渲染器处理
+- 底部附加文件附件行（如有）
+
+附件渲染：文件名超过 10 字符截断为前 7 字符 + `...`，使用 `DocumentIcon` 前缀，水平排列。
+
+### 4.3 AI 消息渲染
+
+AI 消息是最复杂的渲染场景，一个 `message.Message` 可能产出多条 `uiMessage`：
 
 ```mermaid
-stateDiagram-v2
-    [*] --> NoSession: 启动
-    NoSession --> ActiveSession: 发送第一条消息 (创建 Session)
-    ActiveSession --> ActiveSession: 继续对话
-    ActiveSession --> Busy: Agent.Run 中
-    Busy --> ActiveSession: Agent 完成
-    Busy --> Canceled: 用户按 Esc 取消
-    Canceled --> ActiveSession
-    ActiveSession --> Cleared: ctrl+n (新建 Session)
-    Cleared --> ActiveSession: 发送新消息
+graph TD
+    RA["renderAssistantMessage()"] --> FIN{"IsFinished?"}
+    FIN --> |Yes| INFO["追加完成信息"]
+    FIN --> |No| THK
+
+    INFO --> THK{"Has Content?"}
+    THK --> |Yes| RC["renderMessage(content)"]
+    THK --> |No| TC{"IsThinking?"}
+    TC --> |Yes| RT["renderMessage(thinking)"]
+    TC --> |No| TOOL
+
+    RC --> TOOL["遍历 ToolCalls"]
+    RT --> TOOL
+    TOOL --> RTM["renderToolMessage(toolCall)"]
 ```
 
-### 4.3 取消机制
+**完成信息标记**：消息完成后在底部追加一行信息：
 
-```go
-// page/chat.go — Esc 取消
-case key.Matches(msg, keyMap.Cancel):
-    if p.session.ID != "" {
-        p.app.CoderAgent.Cancel(p.session.ID)
-        return p, nil
-    }
+| FinishReason | 显示内容 |
+|-------------|---------|
+| `EndTurn` | `ModelName (耗时)` — 耗时自适应格式化（ms/s/m） |
+| `Canceled` | `ModelName (canceled)` |
+| `Error` | `ModelName (error)` |
+| `PermissionDenied` | `ModelName (permission denied)` |
+
+特殊状态：当 `content == ""` 且 `finished == true` 且 `reason == EndTurn` 时，显示 `*Finished without output*` 占位文本。
+
+### 4.4 工具调用渲染
+
+工具消息有三种渲染状态：
+
+```mermaid
+graph TD
+    RTM["renderToolMessage()"] --> FIN{"toolCall.Finished?"}
+    FIN --> |No| ACT["工具名 + getToolAction()"]
+    ACT --> |例| S1["Bash: Building command..."]
+
+    FIN --> |Yes| RES{"findToolResponse()?"}
+    RES --> |nil| WAIT["工具名 + params + Waiting for response..."]
+    RES --> |有结果| RTR["renderToolResponse()"]
+    RTR --> FULL["工具名 + params + 渲染后的结果"]
 ```
 
-取消后消息渲染会收到 `FinishReasonCanceled`，显示 "(canceled)" 标记。
+**工具参数摘要**（`renderToolParams`）：将 JSON 参数反序列化为具体类型，提取关键字段渲染为单行摘要。例如：
+- Bash → 命令首行
+- Edit/View/Write → 文件路径（去除工作目录前缀）
+- Grep → pattern + include + path
+- Fetch → URL + format + timeout
 
----
+`renderParams` 函数处理宽度截断：主参数 + 键值对（`key=value`），超出可用宽度时省略键值对。
 
-## 五、消息列表滚动管理
+**嵌套渲染**：当工具名为 `AgentToolName`（Task）时，递归查询子任务消息并渲染其 ToolCall，使用 `nested=true` 缩进显示（宽度减 3，前缀 ` └ `），形成层次化的任务执行树。
 
-滚动完全委托给 `bubbles/viewport`，但做了精细的定制：
+### 4.5 工具结果渲染
 
-```go
-// list.go — 自定义按键绑定
-vp.KeyMap.PageUp = messageKeys.PageUp       // pgup / b
-vp.KeyMap.PageDown = messageKeys.PageDown   // pgdown / f
-vp.KeyMap.HalfPageUp = messageKeys.HalfPageUp     // ctrl+u
-vp.KeyMap.HalfPageDown = messageKeys.HalfPageDown // ctrl+d
-```
-
-**防止编辑冲突**：当用户翻阅消息时（PageUp/Down 等按键），这些按键不会传递给编辑器：
-
-```go
-// editor.go — 翻页按键不干扰编辑器
-if key.Matches(msg, messageKeys.PageUp) || key.Matches(msg, messageKeys.PageDown) ||
-    key.Matches(msg, messageKeys.HalfPageUp) || key.Matches(msg, messageKeys.HalfPageDown) {
-    return m, nil  // 吞掉按键，不传给 textarea
-}
-```
-
----
-
-## 六、附件显示
-
-附件在两个层级显示：
-
-### 6.1 编辑器附件行
-
-在输入框上方水平排列已选附件（`editorCmp.attachmentsContent()`）：
-
-```
-📄 photo.jpg  📄 screenshot.pn...
-> [输入框]
-```
-
-删除模式（`ctrl+r`）：显示索引号，按数字键删除。
-
-### 6.2 消息附件行
-
-在已发送的用户消息下方显示附件（`renderUserMessage`），使用 `BinaryContent()` 获取。
-
-### 6.3 附件限制
-
-- 最大数量：`maxAttachments = 5`
-- 最大体积：`maxAttachmentSize = 5MB`
-- 支持格式：`.jpg`, `.jpeg`, `.webp`, `.png`
-- 模型检查：`model.SupportsAttachments`
-
----
-
-## 七、工具调用结果的可视化
-
-工具结果渲染是差异化最大的部分，根据工具类型选择不同渲染策略：
+`renderToolResponse` 根据工具类型选择不同的渲染策略：
 
 | 工具 | 渲染策略 |
 |------|----------|
-| Bash | Markdown 代码块 (```bash) |
-| Edit | Diff 格式化 (`diff.FormatDiff`) |
+| Bash | Markdown 代码块（` ```bash `） |
+| Edit | `diff.FormatDiff` 格式化 Diff |
 | View | 按文件扩展名着色的代码块 |
-| Write | 写入内容预览 + 文件路径 |
-| Fetch | 按格式 (markdown/html/text) 渲染 |
-| Task (Agent) | Markdown 渲染，递归渲染子任务 |
-| Glob/Grep/LS | 纯文本输出 |
+| Write | 按文件扩展名着色的代码块 |
+| Fetch | 按格式参数选择语言标识的代码块 |
+| Task | Markdown 渲染 |
+| Glob/Grep/LS/Sourcegraph | `TextMuted` 色纯文本 |
 
-**Diff 渲染示例**（Edit 工具）：
-```go
-// renderToolResponse
-case tools.EditToolName:
-    metadata := tools.EditResponseMetadata{}
-    json.Unmarshal([]byte(response.Metadata), &metadata)
-    formattedDiff, _ := diff.FormatDiff(truncDiff, diff.WithTotalWidth(width))
-    return formattedDiff
-```
+**错误处理**：`response.IsError` 时，内容以 `Error:` 前缀 + `t.Error()` 红色渲染，单行截断。
 
-**背景色修复**：所有 Markdown 渲染都经过 `ForceReplaceBackgroundWithLipgloss` 处理，确保渲染结果的背景色与当前主题一致，这是 Markdown 渲染器与 Lipgloss 之间的常见兼容问题的解决方案。
+**高度截断**：所有工具结果通过 `truncateHeight(content, 10)` 限制为最多 10 行，防止大型输出撑破布局。
+
+**背景色修复**：所有 Markdown 渲染结果都经过 `ForceReplaceBackgroundWithLipgloss` 处理，确保渲染结果的背景色与当前主题一致。这是 Markdown 渲染器与 Lipgloss 之间的背景色兼容问题的通用解决方案。
 
 ---
 
-## 八、工作指示器（Spinner + 状态文本）
+## 五、流式响应渲染
 
-底部的 `working()` 区域显示 Agent 实时状态：
+这是聊天页面最核心的实时更新机制。Agent 的流式输出通过 PubSub 事件系统实时映射到 UI 更新。
+
+### 事件处理链路
+
+```mermaid
+sequenceDiagram
+    participant Agent as CoderAgent
+    participant PS as PubSub
+    participant MC as messagesCmp
+    participant VP as viewport
+
+    Agent->>PS: CreatedEvent[Message]
+    PS->>MC: Update() 收到事件
+    MC->>MC: 检查消息是否属于当前 Session
+    MC->>MC: delete(cachedContent, lastMsgID)
+    MC->>MC: append(messages, newMsg)
+    MC->>MC: renderView()
+    MC->>VP: SetContent()
+    MC->>VP: GotoBottom()
+
+    Agent->>PS: UpdatedEvent[Message] (流式 chunk)
+    PS->>MC: Update() 收到事件
+    MC->>MC: 替换 messages[i]
+    MC->>MC: delete(cachedContent, msg.ID)
+    MC->>MC: renderView()
+    MC->>VP: SetContent()
+    Note over MC,VP: 仅最后一条消息更新时 GotoBottom
+```
+
+### CreatedEvent 处理
+
+新消息创建时做三件事：
+1. 去重检查（防止重复追加）
+2. 清除上一条消息的缓存（因为最后一条消息的渲染可能随新消息到来而变化）
+3. 清除 `currentMsgID` 对应的缓存（焦点状态改变）
+
+额外检查：遍历所有已有消息的 ToolCall，若新消息的 `SessionID` 匹配某个 ToolCall.ID，说明是子任务消息，需要重新渲染父消息。
+
+### UpdatedEvent 处理
+
+消息更新时：
+1. 在 `messages` 列表中找到对应 ID 的消息并替换
+2. 删除该消息的缓存
+3. 触发 `renderView()`
+
+### 智能滚动策略
+
+```go
+if (msg.Type == pubsub.CreatedEvent) ||
+    (msg.Type == pubsub.UpdatedEvent && msg.Payload.ID == m.messages[len(m.messages)-1].ID) {
+    m.viewport.GotoBottom()
+}
+```
+
+- **新消息** → 自动滚底
+- **最后一条消息更新** → 自动滚底（流式输出的核心体验）
+- **中间消息更新** → 不滚底，尊重用户当前滚动位置
+
+这让用户可以在翻阅历史消息时，不被新消息的更新强制拉回底部。
+
+### 后台渲染（Session 切换时）
+
+切换 Session 时，历史消息可能很多，直接同步渲染会阻塞 UI：
+
+```go
+func (m *messagesCmp) SetSession(session session.Session) tea.Cmd {
+    m.rendering = true   // 标记渲染中，View() 显示 Loading...
+    return func() tea.Msg {
+        m.renderView()           // 在 tea.Cmd 中同步渲染
+        return renderFinishedMsg{} // 完成后触发 Update
+    }
+}
+```
+
+`rendering = true` 期间，`View()` 返回 "Loading..." + spinner，避免界面冻结。`renderFinishedMsg` 回到 Update 后设置 `rendering = false` 并 `GotoBottom()`。
+
+---
+
+## 六、编辑器组件（editorCmp）
+
+### 核心结构
+
+```go
+type editorCmp struct {
+    textarea    textarea.Model       // bubbles/textarea
+    attachments []message.Attachment // 待发送附件
+    deleteMode  bool                 // 附件删除模式
+}
+```
+
+### 消息发送
+
+发送流程涉及 Session 生命周期管理：
+
+```mermaid
+sequenceDiagram
+    participant ED as editorCmp
+    participant CP as chatPage
+    participant AG as CoderAgent
+
+    ED->>ED: Enter/ctrl+s → send()
+    ED->>CP: SendMsg{Text, Attachments}
+    CP->>CP: session.ID == "" ?
+    alt 无 Session
+        CP->>CP: app.Sessions.Create()
+        CP->>CP: setSidebar()
+        CP->>CP: SessionSelectedMsg
+    end
+    CP->>AG: CoderAgent.Run(sessionID, text, attachments)
+```
+
+发送前检查 `CoderAgent.IsSessionBusy()`，Agent 工作中时拒绝发送并弹出警告。
+
+### 换行与发送
+
+编辑器以 Enter 发送消息，用 `\` + Enter 插入换行：
+
+```go
+if len(value) > 0 && value[len(value)-1] == '\\' {
+    // 末尾是反斜杠 → 去掉反斜杠，插入换行
+    m.textarea.SetValue(value[:len(value)-1] + "\n")
+} else {
+    // 否则发送消息
+    return m, m.send()
+}
+```
+
+### 外部编辑器
+
+`ctrl+e` 打开 `$EDITOR`（默认 nvim）编辑消息。通过 `tea.ExecProcess` 实现，编辑完成后的内容作为 `SendMsg` 发送。
+
+### 附件管理
+
+附件支持添加（`AttachmentAddedMsg`）和删除（`ctrl+r` 进入删除模式）：
+- 上限 5 个附件
+- 删除模式下显示索引号，按数字键删除对应附件
+- `r` 键删除全部附件
+- `esc` 退出删除模式
+
+附件在编辑器上方和用户消息下方两处显示，渲染逻辑相同（文件名 > 10 字符截断）。
+
+### 按键隔离
+
+翻页按键（pgup/pgdn/ctrl+u/ctrl+d）在编辑器中被吞掉，不传递给 textarea，避免与消息列表的滚动按键冲突：
+
+```go
+if key.Matches(msg, messageKeys.PageUp) || ... {
+    return m, nil  // 吞掉按键
+}
+```
+
+---
+
+## 七、工作状态指示器
+
+消息列表底部始终显示两种信息：Agent 工作状态 + 操作提示。
+
+### Spinner 状态
 
 ```go
 func (m *messagesCmp) working() string {
@@ -454,68 +451,106 @@ func (m *messagesCmp) working() string {
     } else if !lastMessage.IsFinished() {
         task = "Generating..."
     }
-    return fmt.Sprintf("%s %s", m.spinner.View(), task)
 }
 ```
 
-四种状态精确区分了 Agent 的不同工作阶段：
-1. **Thinking**：刚收到用户消息，正在准备响应
-2. **Building tool call**：正在构造工具调用参数
-3. **Waiting for tool response**：工具已发出，等待结果
-4. **Generating**：正在流式生成文本输出
+四种状态精确区分 Agent 工作阶段：
+
+| 状态 | 含义 | 判定条件 |
+|------|------|---------|
+| Thinking | 准备响应 | 默认（Agent 工作中但无工具调用） |
+| Building tool call | 构造工具参数 | 存在 `Finished=false` 的 ToolCall |
+| Waiting for tool response | 等待工具执行结果 | 存在 `Finished=true` 但无对应 ToolResult 的 ToolCall |
+| Generating | 流式文本输出 | 最后一条消息未完成 |
+
+### 操作提示
+
+- Agent 空闲时：`press enter to send, write \ and enter to add a new line`
+- Agent 工作时：`press esc to exit cancel`
 
 ---
 
-## 九、完成信息标记
+## 八、Session 生命周期管理
 
-消息完成时附加模型名 + 耗时：
+```mermaid
+stateDiagram-v2
+    [*] --> Empty: 启动
+    Empty --> Active: 首次发送消息 (创建 Session + 挂载 Sidebar)
+    Active --> Busy: CoderAgent.Run()
+    Busy --> Active: Agent 完成
+    Busy --> Canceled: Esc 取消
+    Canceled --> Active
+    Active --> Empty: ctrl+n (清除 Session + 卸载 Sidebar)
+    Empty --> Active: 发送新消息
+```
+
+关键转换：
+- **Empty → Active**：`sendMessage()` 中检测 `session.ID == ""` 时自动创建 Session，同时挂载 Sidebar 并广播 `SessionSelectedMsg`
+- **Active → Empty**：`ctrl+n` 触发清除，返回 `SessionClearedMsg`，消息列表清空，Sidebar 卸载
+- **Busy → Canceled**：`Esc` 调用 `CoderAgent.Cancel(sessionID)`，消息渲染收到 `FinishReasonCanceled` 显示 "(canceled)" 标记
+
+---
+
+## 九、自动补全对话框
+
+编辑器输入 `@` 触发文件/文件夹路径补全。CompletionDialog 以 overlay 形式覆盖在编辑器上方：
 
 ```go
-case message.FinishReasonEndTurn:
-    took := formatTimestampDiff(msg.CreatedAt, finishData.Time)
-    info = append(info, fmt.Sprintf(" %s (%s)", model.Name, took))
-case message.FinishReasonCanceled:
-    info = append(info, fmt.Sprintf(" %s (%s)", model.Name, "canceled"))
-case message.FinishReasonError:
-    info = append(info, fmt.Sprintf(" %s (%s)", model.Name, "error"))
+// page/chat.go — overlay 定位
+overlay := p.completionDialog.View()
+layoutView = layout.PlaceOverlay(
+    0,
+    layoutHeight - editorHeight - lipgloss.Height(overlay),
+    overlay,
+    layoutView,
+    false,
+)
 ```
 
-耗时格式化为自适应：`< 1s` 显示毫秒，`< 60s` 显示秒，`>= 60s` 显示分钟。
+选中补全项后，搜索文本被替换为完整路径。Enter 键在补全对话框打开时不转发给编辑器。
 
 ---
 
-## 十、精妙设计分析
+## 十、设计精妙之处与局限
 
-### 10.1 渲染缓存 + 宽度感知
+### 精妙之处
 
-缓存 key 不仅包含消息 ID，还包含 `width`。窗口 resize 时自动失效重渲染，避免宽度变化后的布局错乱。
+**1. 渲染缓存的宽度感知**
 
-### 10.2 消息流式更新与 GotoBottom 的智能组合
+缓存 key 包含消息 ID + 渲染宽度。窗口 resize 时全部失效重渲染，避免宽度变化后的布局错乱。PubSub 更新时仅失效单条消息，平衡性能与正确性。
 
-- 新消息 (`CreatedEvent`) → 自动滚底
-- 末尾消息更新 (`UpdatedEvent` + ID 匹配) → 自动滚底
-- 中间消息更新 → **不滚底**，尊重用户当前滚动位置
+**2. 一对多的消息展开**
 
-这让用户可以在翻阅历史消息的同时，新消息在底部正常追加。
+一条 Assistant 消息展开为多条 uiMessage，每条可独立缓存。这使得：
+- 工具调用结果返回时只需重渲染该工具调用，正文缓存不受影响
+- 每条 uiMessage 有独立的 position 和 height，支持精确定位
 
-### 10.3 一个 Message 对应多个 uiMessage
+**3. Container 装饰器隔离布局关注点**
 
-Assistant 消息的渲染不是一对一的。一个包含 3 个 ToolCall 的消息会产生 4 个 `uiMessage`（正文 + 3 个工具）。这使得每个部分可以独立缓存、独立渲染。
+`layout.Container` 管理 padding/border/border-color，子组件只接收扣除后的净尺寸。主题色在 Container 层统一应用，子组件的渲染逻辑与主题解耦。
 
-### 10.4 嵌套渲染（Task 工具的子任务）
+**4. 嵌套渲染递归处理子任务**
 
-`renderToolMessage` 对 `AgentToolName` 类型会递归渲染子任务的消息，使用 `nested=true` 缩进显示，在终端中呈现层次化的任务执行树：
+Task 工具的子消息通过 `messagesService.List(ctx, toolCall.ID)` 查询，递归渲染形成缩进的执行树。宽度逐层递减 3 字符（` └ ` 前缀），在终端中呈现清晰的层次关系。
 
-```
-Task: Analyze code structure
- └ Bash: find . -name "*.go"
- └ Grep: pattern=test
-```
+**5. 增量式 Sidebar 文件变更追踪**
 
-### 10.5 分离的 Container 架构
+Sidebar 不是每次全量重算文件 diff，而是通过 PubSub 订阅 `history.File` 事件，仅处理变更的单个文件。文件内容回退到初始版本时自动从变更列表移除。
 
-`layout.Container` 作为装饰器模式，负责 padding 和 border 的管理。内容组件只关心自己的渲染逻辑，尺寸由 Container 在 `SetSize` 时扣除 padding/border 后传入。这使得所有子组件无需关心布局细节。
+### 局限
 
-### 10.6 动态 Sidebar 生命周期
+**1. 渲染在主 goroutine同步执行**
 
-Sidebar 不是常驻组件。仅在 Session 激活时挂载，Session 清除时卸载。这节省了大量内存（不需要维护无数据的 Sidebar 渲染树），也让初始界面更简洁。
+`renderView()` 在 `Update()` 中同步调用，当消息量大时（切换 Session 加载历史）会阻塞 Bubble Tea 的事件循环。虽然有 `SetSession` 的后台渲染缓解，但 PubSub 更新触发的 `renderView()` 仍然是同步的。
+
+**2. 缓存粒度基于消息 ID**
+
+一个 Assistant 消息的所有 uiMessage 共享同一个缓存 key。当某个 ToolCall 更新时（子任务消息到达），必须删除整个 Assistant 消息的缓存重渲染所有 uiMessage，包括未变化的正文和其他工具调用。
+
+**3. 滚动策略的边界情况**
+
+智能滚动基于 `m.messages[len(m.messages)-1].ID` 判断是否是最后一条消息。如果中间消息被更新（例如历史 Session 的工具结果延迟到达），且该消息恰好与最后一条 ID 相同（理论上不会发生但代码未防御），会触发不必要的滚底。
+
+**4. Sidebar 的 findInitialVersion 全量扫描**
+
+`findInitialVersion` 每次调用 `ListBySession` 获取该 Session 的所有文件版本来查找初始版本。当 Session 文件操作频繁时，这个查询可能返回大量数据。

@@ -1,132 +1,173 @@
-# OpenCode 源代码深度分析 - Agent 循环系统
+# Agent 循环系统深度分析
 
-> **分析日期**: 2026年4月11日
-> **项目**: OpenCode (opencode-ai)
-> **核心文件**: `internal/llm/agent/agent.go` (约 550 行)
+> 核心文件: `internal/llm/agent/agent.go` (758行)、`tools.go`、`mcp-tools.go`、`agent-tool.go`
+> 辅助文件: `internal/llm/prompt/`、`internal/llm/provider/`、`internal/pubsub/`
 
 ---
 
 ## 1. Agent 核心架构
 
-### 1.1 整体设计
-
-OpenCode 的 Agent 系统采用**经典的 ReAct 循环**（Reasoning + Acting），以 Go 语言实现，整体架构比 Claude Code 更为简洁。核心组件通过组合而非继承构建：
+### 1.1 结构体设计与组合哲学
 
 ```go
 type agent struct {
-    *pubsub.Broker[AgentEvent]    // 嵌入事件总线
-    sessions       session.Service // 会话管理
-    messages       message.Service // 消息持久化
-    tools          []tools.BaseTool // 工具集
-    provider       provider.Provider // 主 LLM 提供者
-    titleProvider  provider.Provider // 标题生成（独立模型）
-    summarizeProvider provider.Provider // 摘要生成（独立模型）
-    activeRequests sync.Map          // 忙闲状态追踪
+    *pubsub.Broker[AgentEvent]     // 嵌入泛型事件总线
+    sessions       session.Service
+    messages       message.Service
+    tools          []tools.BaseTool
+    provider       provider.Provider         // 主 LLM Provider
+    titleProvider  provider.Provider         // 标题生成（独立模型/Provider）
+    summarizeProvider provider.Provider      // 摘要生成（独立模型/Provider）
+    activeRequests sync.Map                  // 并发安全的请求追踪表
 }
 ```
 
-**关键设计洞察**：
-- `pubsub.Broker[AgentEvent]` 通过**嵌入（embedding）**直接获得 Publish/Subscribe 能力，而非通过接口间接调用。这是 Go 中"组合优于继承"的典型实践。
-- Agent 结构体是**私有的**（小写 `agent`），外部只能通过 `Service` 接口交互，实现了接口隔离。
-- 三个独立的 `provider.Provider`（主模型、标题、摘要）体现了**关注点分离**：标题和摘要使用轻量级模型，不占用主对话的 context window。
+三个设计决策值得分析：
 
-### 1.2 多 Agent 角色
+**嵌入 Broker 而非持有引用**。`*pubsub.Broker[AgentEvent]` 通过 Go 的 embedding 语法直接成为 agent 的匿名字段，agent 自动获得 `Publish` 和 `Subscribe` 方法。外部通过 `Service` 接口只能看到 `Run`、`Cancel` 等业务方法，看不到 `Publish` -- 这是因为 `Service` 接口继承了 `pubsub.Subscriber[AgentEvent]`（只有 `Subscribe`），而非 `pubsub.Publisher[AgentEvent]`。发布能力被限制在 agent 包内部，实现了**最小权限原则**。
 
-OpenCode 定义了 4 种 Agent 角色，各司其职：
+**三个独立 Provider**。主 Provider、titleProvider、summarizeProvider 分别对应不同角色。标题生成和摘要压缩不需要与用户交互，也不需要工具调用，用轻量模型即可完成。将它们拆成独立 Provider 的好处是：各角色的模型、token 预算、配置完全独立，切换主模型不会影响标题/摘要的模型选择。
 
-| Agent 角色 | 常量 | 职责 | 独立 Provider |
-|-----------|------|------|--------------|
-| Coder | `AgentCoder` | 主编码 Agent，处理用户编码任务 | 是（主 provider） |
-| Title | `AgentTitle` | 为会话生成标题（<50 字符） | 是（仅 Coder 创建） |
-| Task | `AgentTask` | 子任务 Agent，处理工具调用的子问题 | 是 |
-| Summarizer | `AgentSummarizer` | 会话摘要/压缩 | 是（仅 Coder 创建） |
+**sync.Map 而非 map + mutex**。`activeRequests` 的读写模式是典型的"读多写少" -- 每次流式 delta 事件到来时 TUI 都会查询 `IsBusy`，而写入只在 Run/Cancel 时发生。`sync.Map` 针对这种场景做了优化（内部读写分离），比 `map + sync.RWMutex` 更高效。
+
+### 1.2 接口隔离
 
 ```go
-// 只有 Coder Agent 才会创建 title 和 summarize provider
-if agentName == config.AgentCoder {
-    titleProvider, err = createAgentProvider(config.AgentTitle)
-    summarizeProvider, err = createAgentProvider(config.AgentSummarizer)
+type Service interface {
+    pubsub.Subscriber[AgentEvent]
+    Model() models.Model
+    Run(ctx context.Context, sessionID string, content string, attachments ...message.Attachment) (<-chan AgentEvent, error)
+    Cancel(sessionID string)
+    IsSessionBusy(sessionID string) bool
+    IsBusy() bool
+    Update(agentName config.AgentName, modelID models.ModelID) (models.Model, error)
+    Summarize(ctx context.Context, sessionID string) error
 }
 ```
 
-**设计评价**：与 Claude Code 的 Agent 系统（支持 built-in/custom/plugin 动态加载、Fork 分叉、协调器模式）相比，OpenCode 的多 Agent 角色是**静态配置**的。这种设计更简单、更可预测，但缺乏 Claude Code 的灵活性和可扩展性。
+`Service` 接口暴露了 agent 的全部能力但隐藏了实现细节。注意到 `Run` 返回 `<-chan AgentEvent`（只读通道），调用者只能消费事件不能写入。这种类型层面的约束消除了"外部误写入事件通道"的可能性。
 
 ---
 
-## 2. Agent 核心循环：Run 方法
+## 2. 多 Agent 角色设计
 
-### 2.1 状态机流程图
+### 2.1 四种角色及其职责
+
+| 角色 | 常量 | 触发方式 | 工具集 | 独立 Provider |
+|------|------|---------|--------|--------------|
+| Coder | `AgentCoder` | 用户消息触发 | 全量工具（11+ 内置 + MCP） | 主 provider |
+| Title | `AgentTitle` | 首条消息时自动触发 | 无工具 | titleProvider |
+| Task | `AgentTask` | Coder 调用 AgentTool 时 | 只读工具（Glob/Grep/Ls/Sourcegraph/View） | 临时创建 |
+| Summarizer | `AgentSummarizer` | 手动/自动触发 | 无工具 | summarizeProvider |
+
+### 2.2 角色分工的设计意图
+
+**Coder** 是唯一与用户直接交互的角色。它拥有全部工具，可以修改文件、执行命令、创建子 Agent。只有 Coder Agent 会创建 titleProvider 和 summarizeProvider -- 因为只有 Coder 管理的会话才需要标题和摘要。
+
+**Title** 的设计体现了"关注点分离"。标题生成是一个低延迟、低成本的操作（输入一条消息、输出 50 字符），不需要工具也不需要上下文。将其分离为独立角色意味着：即使主模型是 Claude Opus，标题生成可以用 Haiku，节省大量费用。
+
+**Task** 角色通过 `agentTool` 实现，是 Coder 的"只读探针"。它的工具集只有 Glob/Grep/Ls/Sourcegraph/View 五个只读工具，不能执行 Bash、不能编辑文件。这种限制是刻意为之的：Task Agent 的输出不直接面向用户（Coder 会转述），给它写入能力既增加风险又无必要。
+
+**Summarizer** 的定位是"上下文压缩器"。它接收完整的对话历史，输出一段结构化摘要。不配备工具是因为摘要任务纯粹是信息压缩，不需要搜索或执行。
+
+### 2.3 AgentTool：嵌套 Agent 模式
+
+`agent-tool.go` 实现了一个特殊的工具 `agent`，它内部会创建一个完整的 Task Agent 来执行子任务：
+
+```go
+func (b *agentTool) Run(ctx context.Context, call tools.ToolCall) (tools.ToolResponse, error) {
+    agent, _ := NewAgent(config.AgentTask, b.sessions, b.messages, TaskAgentTools(b.lspClients))
+    session, _ := b.sessions.CreateTaskSession(ctx, call.ID, sessionID, "New Agent Session")
+    done, _ := agent.Run(ctx, session.ID, params.Prompt)
+    result := <-done  // 阻塞等待子 Agent 完成
+    // 将子 Agent 的费用累加到父 Session
+    parentSession.Cost += updatedSession.Cost
+}
+```
+
+这是一个**同步嵌套调用** -- Coder 的工具执行 goroutine 会阻塞在 `<-done` 上，直到 Task Agent 完成整个 ReAct 循环。这意味着 Task Agent 的所有中间步骤（搜索文件、读取内容等）对用户不可见，用户只能看到最终结果。这是"信息隐藏"的设计选择：避免子 Agent 的探索过程污染主对话界面。
+
+费用归集到父 Session 是一个务实的设计 -- 用户在总费用中能看到子 Agent 的消耗，不会产生"费用去哪了"的困惑。
+
+---
+
+## 3. Agent 核心循环：Run 方法
+
+### 3.1 整体流程
 
 ```mermaid
 flowchart TD
-    A[用户输入: Run content] --> B{会话是否繁忙?}
+    A[Run 入口] --> B{IsSessionBusy?}
     B -->|是| Z[返回 ErrSessionBusy]
-    B -->|否| C[创建 context.WithCancel]
-    C --> D[存储 cancel 到 activeRequests]
-    D --> E[启动 goroutine]
+    B -->|否| C[创建 genCtx + cancel]
+    C --> D[activeRequests.Store]
+    D --> E[启动 goroutine 执行 processGeneration]
 
-    subgraph processGeneration
-        E --> F[列出历史消息]
-        F --> G{消息为空?}
-        G -->|是| H[异步启动标题生成<br/>go generateTitle]
-        G -->|否| I[获取 Session]
-        H --> I
-        I --> J{存在 SummaryMessageID?}
-        J -->|是| K[裁剪历史<br/>msgs = msgs[summaryMsgInex:]]
-        J -->|否| L[构建 msgHistory]
-        K --> L
-        L --> M[创建并追加 UserMessage]
+    E --> F[列出历史消息 msgs]
+    F --> G{消息为空?}
+    G -->|是| H[异步 go generateTitle]
+    G -->|否| I[获取 Session]
+    H --> I
 
-        M --> N{检查 ctx.Done}
-        N -->|已取消| O[返回 ErrRequestCancelled]
-        N -->|未取消| P[streamAndHandleEvents<br/>调用 Provider StreamResponse]
+    I --> J{SummaryMessageID 非空?}
+    J -->|是| K[截断历史: msgs = msgs[summaryIdx:]]
+    J -->|否| L[跳过截断]
+    K --> M[将摘要消息角色改为 User]
+    L --> M
+    M --> N[创建 UserMessage 并追加到 msgHistory]
 
-        P --> Q[创建空的 AssistantMessage]
-        Q --> R[流式处理 Provider 事件]
+    N --> O[ReAct 循环入口]
+    O --> P{ctx.Done?}
+    P -->|是| Q[返回 ErrRequestCancelled]
+    P -->|否| R[streamAndHandleEvents]
 
-        R --> S{事件类型?}
-        S -->|ContentDelta| T[AppendContent + Update]
-        S -->|ThinkingDelta| U[AppendReasoningContent + Update]
-        S -->|ToolUseStart| V[AddToolCall + Update]
-        S -->|ToolUseStop| W[FinishToolCall + Update]
-        S -->|Complete| X[SetToolCalls + AddFinish + TrackUsage]
-        S -->|Error| Y[返回错误]
+    R --> S[provider.StreamResponse 产生事件流]
+    S --> T[processEvent 逐个处理]
+    T --> U{FinishReason?}
 
-        T --> R
-        U --> R
-        V --> R
-        W --> R
-        X --> Z1{FinishReason == ToolUse?}
-        Z1 -->|是| AA[执行工具]
-        Z1 -->|否| AB[返回 Response Event]
+    U -->|ToolUse| V[遍历 ToolCalls 执行 tool.Run]
+    V --> W[创建 Tool Role Message]
+    W --> X[msgHistory += assistantMsg + toolMsg]
+    X --> O
 
-        AA --> AC[遍历 ToolCalls<br/>逐个执行 tool.Run]
-        AC --> AD{权限拒绝?}
-        AD -->|是| AE[标记 PermissionDenied<br/>取消后续工具]
-        AD -->|否| AF[记录 ToolResult]
+    U -->|EndTurn/其他| Y[返回 Response Event]
 
-        AE --> AG[创建 Tool Role Message<br/>包含所有 ToolResult]
-        AF --> AG
-        AG --> L2[msgHistory += AssistantMessage + ToolResults]
-        L2 --> N
-
-        AB --> AH[循环结束]
-    end
-
-    AH --> AI[Delete from activeRequests]
-    AI --> AJ[Publish + 关闭 events chan]
-
-    style Z fill:#ffebee
-    style AH fill:#e8f5e9
-    style AB fill:#e8f5e9
+    Y --> AA[activeRequests.Delete]
+    AA --> AB[Publish + events chan 发送 + close]
 ```
 
-### 2.2 核心循环代码
+### 3.2 Run 方法的关键设计
+
+Run 方法本身很薄 -- 它只做三件事：忙闲检查、创建可取消上下文、启动 goroutine。核心逻辑全部在 `processGeneration` 中。
 
 ```go
-// processGeneration 中的核心 for 循环
+func (a *agent) Run(ctx context.Context, sessionID string, content string, attachments ...message.Attachment) (<-chan AgentEvent, error) {
+    if a.IsSessionBusy(sessionID) {
+        return nil, ErrSessionBusy
+    }
+    genCtx, cancel := context.WithCancel(ctx)
+    a.activeRequests.Store(sessionID, cancel)
+    go func() {
+        result := a.processGeneration(genCtx, sessionID, content, attachmentParts)
+        a.activeRequests.Delete(sessionID)
+        cancel()
+        a.Publish(pubsub.CreatedEvent, result)
+        events <- result
+        close(events)
+    }()
+    return events, nil
+}
+```
+
+defer 块的执行顺序值得注意：`Publish` 先于 `events <- result`。这确保 pubsub 订阅者（通常是 TUI）先收到通知，然后直接通过 channel 消费事件的调用者也收到结果。`close(events)` 放在最后，保证所有消费者都能读到最终事件后才关闭通道。
+
+### 3.3 processGeneration：ReAct 循环的核心
+
+`processGeneration` 实现了经典的 ReAct（Reasoning + Acting）循环：
+
+```go
 for {
-    // 取消检查（每轮迭代前）
+    // 每轮迭代前检查取消
     select {
     case <-ctx.Done():
         return a.err(ctx.Err())
@@ -134,50 +175,82 @@ for {
     }
 
     agentMessage, toolResults, err := a.streamAndHandleEvents(ctx, sessionID, msgHistory)
-    if err != nil {
-        if errors.Is(err, context.Canceled) {
-            agentMessage.AddFinish(message.FinishReasonCanceled)
-            a.messages.Update(context.Background(), agentMessage)
-            return a.err(ErrRequestCancelled)
-        }
-        return a.err(fmt.Errorf("failed to process events: %w", err))
-    }
+    if err != nil { /* 错误处理 */ }
 
-    // 关键分支：工具调用 vs 完成
     if agentMessage.FinishReason() == message.FinishReasonToolUse && toolResults != nil {
-        // 需要继续循环：将 assistant 回复和工具结果追加到历史
         msgHistory = append(msgHistory, agentMessage, *toolResults)
-        continue
+        continue  // 进入下一轮迭代
     }
 
-    // 完成：返回最终响应
-    return AgentEvent{
-        Type:    AgentEventTypeResponse,
-        Message: agentMessage,
-        Done:    true,
-    }
+    // FinishReason 不是 ToolUse，循环结束
+    return AgentEvent{Type: AgentEventTypeResponse, Message: agentMessage, Done: true}
 }
 ```
 
-**设计评价**：这是一个**经典的 ReAct 循环**，与 Claude Code 的 `queryLoop` 在概念上等价，但实现上更加简洁：
-
-| 对比维度 | OpenCode | Claude Code |
-|---------|----------|-------------|
-| 循环载体 | `for` 循环 + goroutine | `async function*` 生成器 |
-| 状态管理 | `msgHistory` 原地 append | 不可变 State 整体替换 |
-| 上下文管理 | 手动裁剪 SummaryMessage | 四层压缩 (History Snip / Microcompact / Context Collapse / Auto Compact) |
-| 流式产出 | `chan AgentEvent` | `AsyncGenerator<SDKMessage>` |
-| 错误恢复 | 无自动恢复 | Prompt Too Long / Max Tokens 恢复 + Fallback 模型 |
-
-OpenCode 选择 Go channel 而非 async generator，是因为 Go 原生支持 channel 作为一等公民的并发原语，这种选择与语言特性高度一致。
+循环的退出条件只有两个：`FinishReason` 不是 `ToolUse`（正常结束），或 context 被取消。`msgHistory` 通过 `append` 不断增长，每轮迭代将 assistant 的回复和工具结果追加进去，作为下一轮迭代的输入。这是最朴素的 ReAct 实现 -- 没有最大迭代次数限制，没有 token 预算管理，循环终止完全依赖 LLM 的判断。
 
 ---
 
-## 3. 事件系统：pubsub.Broker
+## 4. 事件驱动模型
 
-### 3.1 通用泛型 Broker
+### 4.1 两层事件系统
 
-OpenCode 实现了一个**泛型发布-订阅总线**，Agent 通过嵌入 `*pubsub.Broker[AgentEvent]` 获得事件能力：
+OpenCode 的事件系统分为两层：
+
+**Provider 层事件**（`provider.ProviderEvent`）-- 从 LLM API 流式响应中提取的原子事件：
+
+| 事件类型 | 含义 | 触发时机 |
+|---------|------|---------|
+| `EventContentStart` | 文本内容开始 | 新的 text block 开始 |
+| `EventContentDelta` | 文本增量 | 每个 token 到来 |
+| `EventThinkingDelta` | 思考增量 | 模型 extended thinking |
+| `EventToolUseStart` | 工具调用开始 | tool_use block 开始 |
+| `EventToolUseDelta` | 工具参数增量 | JSON 输入流式到达 |
+| `EventToolUseStop` | 工具调用结束 | tool_use block 结束 |
+| `EventContentStop` | 文本内容结束 | text block 结束 |
+| `EventComplete` | 响应完成 | 整个响应结束 |
+| `EventError` | 错误 | API 错误或重试耗尽 |
+
+**Agent 层事件**（`AgentEvent`）-- 面向 TUI 和调用者的高层事件：
+
+```go
+type AgentEventType string
+const (
+    AgentEventTypeError     AgentEventType = "error"
+    AgentEventTypeResponse  AgentEventType = "response"
+    AgentEventTypeSummarize AgentEventType = "summarize"
+)
+
+type AgentEvent struct {
+    Type      AgentEventType
+    Message   message.Message
+    Error     error
+    SessionID string
+    Progress  string
+    Done      bool
+}
+```
+
+Agent 层只有 3 种事件类型，与 Provider 层的 9 种形成鲜明对比。这种"窄接口"设计是有意为之的：TUI 不需要知道 LLM 正在输出 thinking 还是 text，它只需要知道"Agent 正在工作"（通过 pubsub 订阅实时消息更新）和"Agent 完成了"（通过 `AgentEventTypeResponse`）。
+
+### 4.2 事件流与消息持久化的关系
+
+`processEvent` 方法是两层事件之间的桥梁。每个 Provider 事件都会触发一次消息更新：
+
+```go
+case provider.EventContentDelta:
+    assistantMsg.AppendContent(event.Content)
+    return a.messages.Update(ctx, *assistantMsg)  // 每个 delta 都持久化
+case provider.EventToolUseStart:
+    assistantMsg.AddToolCall(*event.ToolCall)
+    return a.messages.Update(ctx, *assistantMsg)   // 工具调用开始就持久化
+```
+
+每个 token 级别的 delta 都会触发一次数据库写入。这在性能上看起来是浪费的，但带来了一个关键好处：**崩溃安全**。如果进程在任何时刻崩溃，已经生成的 token 都已持久化在消息存储中，用户重新启动后不会丢失。对于 CLI 工具来说，这是比性能更重要的用户体验属性。
+
+TUI 通过 pubsub 订阅实时感知消息更新。当 `messages.Update` 被调用时，TUI 层的消息订阅者会收到通知，从而实时渲染流式输出。这就形成了一条完整的链路：LLM API 流式响应 -> Provider 事件 -> Agent 持久化 + 发布 -> TUI 订阅更新。
+
+### 4.3 pubsub.Broker 的设计
 
 ```go
 type Broker[T any] struct {
@@ -189,278 +262,177 @@ type Broker[T any] struct {
 }
 ```
 
-**关键设计**：
-- **泛型**：`Broker[T any]` 可用于任何事件类型（AgentEvent、Session 等），实现代码复用
-- **非阻塞 Publish**：使用 `select { case sub <- event: default: }` 防止慢订阅者阻塞发布者
-- **优雅关闭**：`Shutdown()` 关闭 `done` channel，所有订阅者自动收到信号并清理
-- **上下文感知订阅**：`Subscribe(ctx)` 在 context 取消时自动取消订阅
+Broker 的 `Publish` 方法有一个重要的非阻塞设计：
 
 ```go
-func (b *Broker[T]) Publish(t EventType, payload T) {
-    // 快照订阅者列表（避免持有锁期间阻塞）
-    subscribers := make([]chan Event[T], 0, len(b.subs))
-    for sub := range b.subs {
-        subscribers = append(subscribers, sub)
-    }
-    b.mu.RUnlock()
-
-    event := Event[T]{Type: t, Payload: payload}
-
-    for _, sub := range subscribers {
-        select {
-        case sub <- event:  // 快速订阅者正常接收
-        default:            // 慢订阅者直接丢弃
-        }
+for _, sub := range subscribers {
+    select {
+    case sub <- event:    // 快速订阅者正常接收
+    default:              // 慢订阅者直接丢弃
     }
 }
 ```
 
-**设计评价**：这个"慢订阅者丢弃"策略（`default` 分支）是一个务实的选择。在 CLI 工具场景中，UI 渲染消费速度远慢于 LLM token 产出速度，丢弃部分中间事件不会丢失关键信息（最终状态由 `Done: true` 的事件保证）。这与 Claude Code 的流式 SSE 输出有异曲同工之处。
+`default` 分支意味着如果订阅者的 channel 缓冲区已满（大小为 64），事件会被静默丢弃。在 CLI 场景中，TUI 渲染速度可能跟不上 LLM token 产出速度，丢弃中间的 delta 事件不会丢失最终结果 -- 最终状态由 `Done: true` 的事件保证。
 
-### 3.2 AgentEvent 类型
-
-```go
-type AgentEventType string
-
-const (
-    AgentEventTypeError     AgentEventType = "error"
-    AgentEventTypeResponse  AgentEventType = "response"
-    AgentEventTypeSummarize AgentEventType = "summarize"
-)
-
-type AgentEvent struct {
-    Type      AgentEventType
-    Message   message.Message
-    Error     error
-    SessionID string   // 仅 Summarize 事件使用
-    Progress  string   // 仅 Summarize 事件使用
-    Done      bool
-}
-```
-
-只有 3 种事件类型，极其精简。对比 Claude Code 的 `MessageUpdate` 类型（包含 assistant/user/progress/tool_use/result 等十几种变体），OpenCode 的事件模型是一个**极简设计**。
+`Subscribe` 方法接受一个 `context.Context`，当 context 取消时自动清理订阅者。这避免了 TUI 关闭后订阅者泄漏的问题。
 
 ---
 
-## 4. 会话忙闲管理：activeRequests
+## 5. 对话摘要机制
 
-### 4.1 sync.Map 并发安全设计
-
-```go
-type agent struct {
-    activeRequests sync.Map  // key: sessionID, value: context.CancelFunc
-}
-```
-
-`sync.Map` 是 Go 标准库中的并发安全 map，专为**读多写少**场景优化。
-
-### 4.2 忙闲检查
-
-```go
-func (a *agent) IsSessionBusy(sessionID string) bool {
-    _, busy := a.activeRequests.Load(sessionID)
-    return busy
-}
-
-func (a *agent) IsBusy() bool {
-    busy := false
-    a.activeRequests.Range(func(key, value interface{}) bool {
-        if cancelFunc, ok := value.(context.CancelFunc); ok {
-            if cancelFunc != nil {
-                busy = true
-                return false // 停止迭代
-            }
-        }
-        return true
-    })
-    return busy
-}
-```
-
-### 4.3 取消机制
-
-```go
-func (a *agent) Cancel(sessionID string) {
-    // 取消常规请求
-    if cancelFunc, exists := a.activeRequests.LoadAndDelete(sessionID); exists {
-        if cancel, ok := cancelFunc.(context.CancelFunc); ok {
-            cancel()
-        }
-    }
-    // 取消摘要请求（使用 "-summarize" 后缀区分）
-    if cancelFunc, exists := a.activeRequests.LoadAndDelete(sessionID + "-summarize"); exists {
-        if cancel, ok := cancelFunc.(context.CancelFunc); ok {
-            cancel()
-        }
-    }
-}
-```
-
-**设计评价**：使用 `LoadAndDelete` 原子操作确保取消和清理是一次性完成的，避免了 TOCTOU（time-of-check-time-of-use）竞态条件。摘要请求使用 `sessionID + "-summarize"` 作为 key 是一种**命名空间隔离**技巧，简单有效。
-
----
-
-## 5. 上下文管理：消息历史与系统提示词
-
-### 5.1 系统提示词构建
+### 5.1 Summarize 方法流程
 
 ```mermaid
 flowchart TD
-    A[createAgentProvider] --> B[获取 Agent 配置]
-    B --> C[根据 AgentName 选择 prompt]
+    A[Summarize 入口] --> B{summarizeProvider 可用?}
+    B -->|否| Z[返回错误]
+    B -->|是| C{IsSessionBusy?}
+    C -->|是| Z
+    C -->|否| D[创建 summarizeCtx + cancel]
+    D --> E[activeRequests.Store sessionID-summarize]
+    E --> F[启动 goroutine]
 
-    C --> D{AgentName}
-    D -->|AgentCoder| E[CoderPrompt<br/>baseAnthropicCoderPrompt / baseOpenAICoderPrompt]
-    D -->|AgentTitle| F[TitlePrompt<br/>50字符标题]
-    D -->|AgentTask| G[TaskPrompt<br/>子任务Agent]
-    D -->|AgentSummarizer| H[SummarizerPrompt<br/>对话摘要]
+    F --> G[Publish: Starting summarization]
+    G --> H[List 全部消息]
+    H --> I{消息为空?}
+    I -->|是| J[Publish Error + return]
+    I -->|否| K[Publish: Analyzing conversation]
 
-    E --> I[添加 Environment Info<br/>cwd, git, platform, date, ls]
-    G --> I
-    I --> J{存在 ContextPaths?}
-    J -->|是| K[并发读取 .md / AGENTS.md 等]
-    J -->|否| L[构建 Provider]
-    K --> L
+    K --> L[构建摘要提示词]
+    L --> M[追加 promptMsg 到消息末尾]
+    M --> N[summarizeProvider.SendMessages]
+    N --> O{摘要为空?}
+    O -->|是| P[Publish Error + return]
+    O -->|否| Q[创建摘要消息 Role:Assistant]
 
-    L --> M[WithSystemMessage prompt]
-    M --> N[创建 Provider]
+    Q --> R[保存 SummaryMessageID 到 Session]
+    R --> S[更新费用统计]
+    S --> T[Publish: Summary complete]
 
-    style E fill:#e3f2fd
-    style F fill:#e8f5e9
-    style G fill:#fff3e0
-    style H fill:#f3e5f5
+    style Z fill:#ffebee
+    style T fill:#e8f5e9
 ```
 
-### 5.2 提示词的 Provider 差异
+### 5.2 摘要消息的角色转换
 
-OpenCode 为 Anthropic 和 OpenAI 提供了**不同的基础提示词**：
-
-- **Anthropic** (`baseAnthropicCoderPrompt`): 强调 "OpenCode" 品牌身份，包含详细的编码指南、语气风格（极简回答、少于 4 行）、项目记忆文件（OpenCode.md）
-- **OpenAI** (`baseOpenAICoderPrompt`): 强调 "terminal-based agentic coding assistant built by OpenAI"，包含更长的编码规范和完成检查清单
+摘要机制的精妙之处在于后续使用摘要时的角色转换逻辑：
 
 ```go
-basePrompt := baseAnthropicCoderPrompt
-switch provider {
-case models.ProviderOpenAI:
-    basePrompt = baseOpenAICoderPrompt
-}
-```
-
-**设计评价**：这种 provider 差异化的提示词设计是合理的，因为不同模型的指令遵循能力和输出风格不同。Anthropic 模型通常对结构化指令响应更好（所以提示词更结构化），而 OpenAI 模型需要更多的具体示例和约束。
-
-### 5.3 项目上下文注入
-
-```go
-func getContextFromPaths() string {
-    onceContext.Do(func() {
-        contextContent = processContextPaths(workDir, contextPaths)
-    })
-    return contextContent
-}
-```
-
-通过 `sync.Once` 确保上下文文件只读取一次，避免重复 I/O。读取路径由 `config.ContextPaths` 配置，通常包含 `AGENTS.md`、`CLAUDE.md`、`OpenCode.md` 等文件。
-
-**并发读取**：每个 context path 在独立的 goroutine 中处理，通过 `sync.WaitGroup` + channel 收集结果。
-
-### 5.4 摘要裁剪（Summarize Window）
-
-```go
+// processGeneration 中读取历史消息后
 if session.SummaryMessageID != "" {
-    summaryMsgInex := -1
+    summaryMsgIndex := -1
     for i, msg := range msgs {
         if msg.ID == session.SummaryMessageID {
-            summaryMsgInex = i
+            summaryMsgIndex = i
             break
         }
     }
-    if summaryMsgInex != -1 {
-        msgs = msgs[summaryMsgInex:]
-        msgs[0].Role = message.User  // 关键：将摘要消息的角色改为 User
+    if summaryMsgIndex != -1 {
+        msgs = msgs[summaryMsgIndex:]     // 截断到摘要消息
+        msgs[0].Role = message.User        // 将摘要消息角色改为 User
     }
 }
 ```
 
-**设计洞察**：当会话经过摘要后，OpenCode 不会将完整的摘要作为独立消息发送给模型。而是将摘要消息的 Role 改为 `User`，并裁剪掉之前的所有历史。这相当于让模型"从摘要处重新开始"，而非"从完整历史 + 摘要处继续"。
+这个设计背后的考量：摘要消息原本是 Assistant 角色创建的，但在后续对话中，如果保留 Assistant 角色，LLM 会把它当作"自己之前的回复"来理解。改为 User 角色后，摘要变成了"用户提供的上下文"，LLM 会以"这是一个上下文说明"的方式来处理。这避免了 LLM 试图与自己的历史回复保持一致性的倾向，让摘要真正发挥"信息注入"的作用。
 
-**与 Claude Code 对比**：Claude Code 采用四层压缩策略，其中 Context Collapse 将摘要存储在独立 store 中，在构建 API 请求时动态注入。OpenCode 的方式更粗暴但更可靠 -- 直接截断消息数组并修改角色，减少了消息结构的复杂性。
+截断策略是"硬截断" -- 摘要消息之前的所有消息直接丢弃。这简单可靠，不需要维护复杂的消息选择逻辑。代价是丢失了摘要之前的精确对话细节。
+
+### 5.3 摘要的并发安全
+
+摘要请求使用 `sessionID + "-summarize"` 作为 `activeRequests` 的 key，与普通请求的 `sessionID` key 互不冲突。`Cancel` 方法会同时尝试取消两种请求：
+
+```go
+func (a *agent) Cancel(sessionID string) {
+    a.activeRequests.LoadAndDelete(sessionID)             // 取消普通请求
+    a.activeRequests.LoadAndDelete(sessionID + "-summarize")  // 取消摘要请求
+}
+```
+
+`LoadAndDelete` 是原子操作，保证"取消 + 清理"在一次调用中完成，避免了 TOCTOU 竞态。
+
+### 5.4 AutoCompact 配置
+
+Config 中存在 `AutoCompact bool` 字段，暗示项目计划支持自动触发摘要（当 token 接近上下文窗口上限时）。但在当前的 Agent 代码中，`Summarize` 只能手动调用，`AutoCompact` 配置尚未被使用。这说明自动摘要是一个计划中但未完成的功能。
 
 ---
 
-## 6. 工具调度流程
+## 6. 工具调用流程
 
-### 6.1 流式事件处理
-
-```go
-func (a *agent) streamAndHandleEvents(ctx context.Context, sessionID string, msgHistory []message.Message) (message.Message, *message.Message, error) {
-    ctx = context.WithValue(ctx, tools.SessionIDContextKey, sessionID)
-    eventChan := a.provider.StreamResponse(ctx, msgHistory, a.tools)
-
-    // 预先创建空的 AssistantMessage（用于流式填充）
-    assistantMsg, err := a.messages.Create(ctx, sessionID, message.CreateMessageParams{
-        Role:  message.Assistant,
-        Parts: []message.ContentPart{},
-        Model: a.provider.Model().ID,
-    })
-
-    // 流式处理
-    for event := range eventChan {
-        a.processEvent(ctx, sessionID, &assistantMsg, event)
-    }
-
-    // 执行工具调用
-    toolCalls := assistantMsg.ToolCalls()
-    for i, toolCall := range toolCalls {
-        // ... 查找工具、执行、记录结果
-    }
-
-    // 创建 Tool Role Message
-    if len(toolResults) > 0 {
-        msg, err := a.messages.Create(context.Background(), sessionID, message.CreateMessageParams{
-            Role:  message.Tool,
-            Parts: parts,
-        })
-        return assistantMsg, &msg, nil
-    }
-}
-```
-
-### 6.2 事件到消息的映射
+### 6.1 从 LLM 响应到工具执行的完整链路
 
 ```mermaid
 sequenceDiagram
-    participant LLM as LLM Provider
-    participant Agent as Agent
+    participant Prov as Provider (LLM API)
+    participant Agent as Agent.streamAndHandleEvents
     participant Msg as Message Store
-    participant Tools as Tool Registry
+    participant Tool as Tool Implementation
 
-    LLM->>Agent: EventContentDelta("I'll read the file")
-    Agent->>Msg: AppendContent + Update
-    LLM->>Agent: EventThinkingDelta("Let me analyze...")
-    Agent->>Msg: AppendReasoningContent + Update
-    LLM->>Agent: EventToolUseStart{name: "ReadFile", input: "..."}
+    Prov->>Agent: EventToolUseStart (id, name)
     Agent->>Msg: AddToolCall + Update
-    LLM->>Agent: EventToolUseStop
+
+    Prov->>Agent: EventToolUseDelta (partial JSON)
+    Note over Agent: 当前忽略 delta 更新（注释掉）
+
+    Prov->>Agent: EventToolUseStop (id)
     Agent->>Msg: FinishToolCall + Update
-    LLM->>Agent: EventComplete
+
+    Prov->>Agent: EventComplete (finishReason=tool_use)
     Agent->>Msg: SetToolCalls + AddFinish + TrackUsage
 
-    Agent->>Agent: 遍历 ToolCalls
-    Agent->>Tools: tool.Run(ctx, ToolCall)
-    Tools-->>Agent: ToolResponse{Content, IsError}
-    Agent->>Msg: 创建 Tool Role Message
+    Note over Agent: 开始执行工具
+    Agent->>Agent: 遍历 assistantMsg.ToolCalls()
+    Agent->>Agent: 查找匹配的 tool（按名称匹配）
+
+    Agent->>Tool: tool.Run(ctx, ToolCall{ID, Name, Input})
+    Tool-->>Agent: ToolResponse{Content, IsError}
+
+    Agent->>Msg: 创建 Tool Role Message (包含所有 ToolResult)
 ```
+
+### 6.2 工具匹配与容错
+
+```go
+var tool tools.BaseTool
+for _, availableTool := range a.tools {
+    if availableTool.Info().Name == toolCall.Name {
+        tool = availableTool
+        break
+    }
+}
+
+if tool == nil {
+    toolResults[i] = message.ToolResult{
+        ToolCallID: toolCall.ID,
+        Content:    fmt.Sprintf("Tool not found: %s", toolCall.Name),
+        IsError:    true,
+    }
+    continue  // 不 break，继续处理后续工具调用
+}
+```
+
+工具匹配采用精确名称匹配。当 LLM 返回了不存在的工具名称时（幻觉场景），不会 panic 或中断循环，而是将错误作为 ToolResult 返回给 LLM。LLM 收到 "Tool not found" 后通常会自行纠正。注意这里用的是 `continue` 而非 `break` -- 即使某个工具名匹配失败，后续的工具调用仍然会继续执行。
+
+源码中有一段被注释掉的 "Monkey patch for Copilot Sonnet-4 tool repetition obfuscation"：
+
+```go
+// if strings.HasPrefix(toolCall.Name, availableTool.Info().Name) &&
+//     strings.HasPrefix(toolCall.Name, availableTool.Info().Name+availableTool.Info().Name) {
+//     tool = availableTool
+//     break
+// }
+```
+
+这暗示 Copilot Sonnet-4 模型在某些情况下会重复工具名称（例如 `bashbash` 而非 `bash`）。开发团队遇到过这个问题，但最终选择不启用这个 workaround -- 可能是因为模糊匹配引入的风险（误匹配其他工具）大于收益。
 
 ### 6.3 权限拒绝的级联取消
 
 ```go
 if errors.Is(toolErr, permission.ErrorPermissionDenied) {
-    toolResults[i] = message.ToolResult{
-        ToolCallID: toolCall.ID,
-        Content:    "Permission denied",
-        IsError:    true,
-    }
-    // 级联取消后续所有工具调用
+    // 当前工具标记为拒绝
+    toolResults[i] = message.ToolResult{ToolCallID: toolCall.ID, Content: "Permission denied", IsError: true}
+    // 后续所有工具全部标记为取消
     for j := i + 1; j < len(toolCalls); j++ {
         toolResults[j] = message.ToolResult{
             ToolCallID: toolCalls[j].ID,
@@ -473,66 +445,123 @@ if errors.Is(toolErr, permission.ErrorPermissionDenied) {
 }
 ```
 
-**设计洞察**：当用户拒绝一个工具调用时，后续所有并行的工具调用也被标记为取消。这与 Claude Code 的 Bash 错误级联取消兄弟进程的设计理念一致。
+当用户拒绝一个工具调用时，LLM 在同一响应中请求的所有后续工具调用也被取消。设计理由：LLM 通常在同一响应中批量请求多个相互关联的工具。如果其中一个被拒绝，后续工具可能依赖前一个的结果，执行它们可能导致错误或不可预期行为。级联取消是最安全的策略。
 
-### 6.4 工具未找到的容错
+### 6.4 Coder 与 Task 的工具集差异
+
+**CoderAgentTools**（11+ 内置 + MCP 动态工具）：
+
+| 工具 | 能力 | 需要权限 |
+|------|------|---------|
+| Bash | 执行 shell 命令 | 是 |
+| Edit | 编辑文件（LSP 辅助） | 是 |
+| Patch | 应用 patch | 是 |
+| Write | 写入新文件 | 是 |
+| Fetch | HTTP 请求 | 是 |
+| Glob | 文件名模式搜索 | 否 |
+| Grep | 内容搜索 | 否 |
+| Ls | 目录列表 | 否 |
+| View | 查看文件（LSP 辅助） | 否 |
+| Sourcegraph | 代码搜索 | 否 |
+| Diagnostics | LSP 诊断信息 | 否 |
+| Agent | 创建子 Agent | 否 |
+| MCP 工具 | 外部工具（动态） | 是 |
+
+**TaskAgentTools**（5 个只读工具）：
+
+Glob、Grep、Ls、Sourcegraph、View。没有 Bash、Edit、Patch、Write。Task Agent 是纯粹的"只读探针"，只能搜索和查看，不能修改。
+
+### 6.5 MCP 工具的动态加载
 
 ```go
-if tool == nil {
-    toolResults[i] = message.ToolResult{
-        ToolCallID: toolCall.ID,
-        Content:    fmt.Sprintf("Tool not found: %s", toolCall.Name),
-        IsError:    true,
+func GetMcpTools(ctx context.Context, permissions permission.Service) []tools.BaseTool {
+    if len(mcpTools) > 0 {
+        return mcpTools  // 缓存已加载的工具
     }
-    continue
+    for name, m := range config.Get().MCPServers {
+        switch m.Type {
+        case config.MCPStdio:
+            c, _ := client.NewStdioMCPClient(m.Command, m.Env, m.Args...)
+            mcpTools = append(mcpTools, getTools(ctx, name, m, permissions, c)...)
+        case config.MCPSse:
+            c, _ := client.NewSSEMCPClient(m.URL, client.WithHeaders(m.Headers))
+            mcpTools = append(mcpTools, getTools(ctx, name, m, permissions, c)...)
+        }
+    }
+    return mcpTools
 }
 ```
 
-当 LLM 返回了不存在的工具名称时，不会崩溃，而是返回一个错误结果。这种**优雅降级**确保了 LLM 幻觉不会导致系统崩溃。
+MCP 工具在首次调用时加载，之后通过包级变量 `mcpTools` 缓存。这带来一个隐患：如果 MCP Server 在运行期间新增了工具，OpenCode 不会感知到变化，需要重启才能生效。不过这个选择在 CLI 场景中是合理的 -- 用户通常不会在会话中途修改 MCP 配置。
+
+MCP 工具的名称会加上前缀 `{mcpName}_{toolName}` 以避免不同 MCP Server 之间的工具名冲突。
 
 ---
 
-## 7. 取消/中断机制
+## 7. 取消与并发控制
 
 ### 7.1 三层取消检查
 
-```mermaid
-flowchart TD
-    subgraph Layer1[第一层: Run 入口]
-        A1[IsSessionBusy 检查] --> A2[context.WithCancel]
-        A2 --> A3[activeRequests.Store cancel]
-    end
+OpenCode 在 Agent 循环中设置了三层取消防线：
 
-    subgraph Layer2[第二层: processGeneration 循环]
-        B1[for 循环开始] --> B2{ctx.Done?}
-        B2 -->|是| B3[返回 ErrRequestCancelled]
-        B2 -->|否| B4[streamAndHandleEvents]
-    end
+**第一层：循环入口**。`processGeneration` 的 `for` 循环在每轮迭代开始时检查 `ctx.Done()`：
 
-    subgraph Layer3[第三层: streamAndHandleEvents]
-        C1[for event := range eventChan] --> C2{processEvent ctx.Done?}
-        C2 -->|是| C3[finishMessage Canceled]
-        C2 -->|否| C4[处理事件]
-
-        C5[工具执行循环] --> C6{ctx.Done?}
-        C6 -->|是| C7[标记剩余工具为 canceled]
-        C6 -->|否| C8[tool.Run]
-    end
-
-    A3 --> B1
-    B4 --> C1
-
-    style B3 fill:#ffebee
-    style C3 fill:#ffebee
-    style C7 fill:#ffebee
+```go
+for {
+    select {
+    case <-ctx.Done():
+        return a.err(ctx.Err())
+    default:
+    }
+    // ... 执行迭代
+}
 ```
 
-**三层防御**：
-1. **入口层**：`ctx.Done()` 在 `processGeneration` 循环开头检查
-2. **流式层**：`processEvent` 开头检查 `ctx.Done()`，event_chan 遍历中也检查
-3. **工具层**：工具执行循环中检查，并级联取消未执行的工具
+**第二层：流式处理**。`streamAndHandleEvents` 在处理每个 Provider 事件时检查 context：
 
-### 7.2 Cancel 方法的 LoadAndDelete 原子性
+```go
+func (a *agent) processEvent(ctx context.Context, ...) error {
+    select {
+    case <-ctx.Done():
+        return ctx.Err()
+    default:
+    }
+    // ... 处理事件
+}
+```
+
+同时在事件循环中也检查：
+
+```go
+for event := range eventChan {
+    a.processEvent(ctx, sessionID, &assistantMsg, event)
+    if ctx.Err() != nil {
+        a.finishMessage(context.Background(), &assistantMsg, message.FinishReasonCanceled)
+        return assistantMsg, nil, ctx.Err()
+    }
+}
+```
+
+**第三层：工具执行**。工具执行循环在每个工具调用前检查 context：
+
+```go
+for i, toolCall := range toolCalls {
+    select {
+    case <-ctx.Done():
+        // 将所有剩余工具标记为 canceled
+        for j := i; j < len(toolCalls); j++ {
+            toolResults[j] = message.ToolResult{Content: "Tool execution canceled by user", IsError: true}
+        }
+        goto out
+    default:
+        // 继续执行
+    }
+}
+```
+
+三层防线的存在是因为取消信号可以在任何时候到来。第一层确保不会开始新一轮 LLM 调用；第二层确保流式响应被及时终止；第三层确保不会开始新的工具执行。最坏情况下（取消信号在工具执行中间到来），正在运行的工具会执行完毕，但后续工具会被取消。
+
+### 7.2 Cancel 的原子性
 
 ```go
 func (a *agent) Cancel(sessionID string) {
@@ -541,250 +570,293 @@ func (a *agent) Cancel(sessionID string) {
             cancel()
         }
     }
+    if cancelFunc, exists := a.activeRequests.LoadAndDelete(sessionID + "-summarize"); exists {
+        if cancel, ok := cancelFunc.(context.CancelFunc); ok {
+            cancel()
+        }
+    }
 }
 ```
 
-`LoadAndDelete` 是原子操作，确保：
-- 取消和删除在一次操作中完成
-- 不会存在"已取消但未删除"的悬挂状态
-- 不会存在"已删除但未取消"的资源泄漏
+`LoadAndDelete` 是 `sync.Map` 的原子操作，它在一个调用中完成"读取 + 删除"。这避免了以下竞态条件：
+
+- 如果先 `Load` 再 `Delete`，两次调用之间另一个 goroutine 可能已经 Store 了一个新的 cancel -- 删除它会导致新的请求无法被取消
+- `LoadAndDelete` 保证只删除"当前存在的"那个 cancel，新的 Store 不受影响
+
+### 7.3 panic 恢复
+
+```go
+go func() {
+    defer logging.RecoverPanic("agent.Run", func() {
+        events <- a.err(fmt.Errorf("panic while running the agent"))
+    })
+    // ... 主逻辑
+}()
+```
+
+每个启动的 goroutine 都有 panic 恢复机制。恢复后不会静默失败 -- 会将错误作为 `AgentEvent` 发送到 events channel，确保调用者（TUI）能感知到异常并显示给用户。
 
 ---
 
-## 8. 自动压缩（Summarize）触发逻辑
+## 8. 系统提示词设计
 
-### 8.1 Summarize 流程
+### 8.1 提示词架构
 
 ```mermaid
 flowchart TD
-    A[用户/系统触发 Summarize] --> B{summarizeProvider 可用?}
-    B -->|否| Z[返回错误]
-    B -->|是| C{会话繁忙?}
-    C -->|是| Z
-    C -->|否| D[创建 summarizeCtx + cancel]
-    D --> E[activeRequests.Store sessionID-summarize]
-    E --> F[启动 goroutine]
+    A[GetAgentPrompt] --> B{AgentName?}
+    B -->|Coder| C[CoderPrompt]
+    B -->|Title| D[TitlePrompt]
+    B -->|Task| E[TaskPrompt]
+    B -->|Summarizer| F[SummarizerPrompt]
 
-    F --> G[Publish: Starting]
-    G --> H[List 所有消息]
-    H --> I{消息为空?}
-    I -->|是| J[返回错误]
-    I -->|否| K[Publish: Analyzing]
+    C --> G{Provider 类型?}
+    G -->|Anthropic| H[baseAnthropicCoderPrompt]
+    G -->|OpenAI| I[baseOpenAICoderPrompt]
+    G -->|其他| H
 
-    K --> L[添加系统提示词<br/>"Provide a detailed but concise summary..."]
-    L --> M[Publish: Generating]
-    M --> N[summarizeProvider.SendMessages<br/>无工具调用]
-    N --> O{摘要为空?}
-    O -->|是| P[返回错误]
-    O -->|否| Q[Publish: Creating]
-
-    Q --> R[创建 SummaryMessage<br/>Role: Assistant + Finish]
-    R --> S[保存 SummaryMessageID 到 Session]
-    S --> T[更新 token 使用统计]
-    T --> U[Publish: Summary Complete<br/>SessionID]
-
-    style Z fill:#ffebee
-    style U fill:#e8f5e9
+    H --> J[+ getEnvironmentInfo]
+    I --> J
+    J --> K[+ lspInformation]
+    K --> L{Coder or Task?}
+    L -->|是| M[+ getContextFromPaths]
+    L -->|否| N[返回完整提示词]
+    M --> N
 ```
 
-### 8.2 Summarize 的关键设计
+### 8.2 Coder 提示词的 Provider 差异
+
+OpenCode 为 Anthropic 和 OpenAI 准备了不同的基础提示词，这是对"不同模型有不同的指令遵循特性"的务实应对：
+
+**Anthropic 版**特点：
+- 强调 "OpenCode" 品牌身份
+- 包含 Memory 机制（OpenCode.md 文件）
+- 详细的 Tone/Style 指导（少于 4 行输出、不要 preamble/postamble）
+- 多个 few-shot 示例演示期望的简洁程度
+- "NEVER commit changes unless explicitly asked" -- 显式约束
+
+**OpenAI 版**特点：
+- 强调 "built by OpenAI" -- 针对特定 API 的措辞
+- 更长的 CODING GUIDELINES 和完成检查清单
+- 明确说明 "You are a deployed coding agent"
+- 包含更多关于 git 操作的指令
+
+两者共享通过 `getEnvironmentInfo()` 注入的运行时上下文：工作目录、git 状态、平台、日期、目录列表。
+
+### 8.3 环境信息注入
 
 ```go
-summarizePrompt := "Provide a detailed but concise summary of our conversation above. Focus on information that would be helpful for continuing the conversation, including what we did, what we're doing, which files we're working on, and what we're going to do next."
+func getEnvironmentInfo() string {
+    cwd := config.WorkingDirectory()
+    isGit := isGitRepo(cwd)
+    platform := runtime.GOOS
+    date := time.Now().Format("1/2/2006")
+    ls := tools.NewLsTool()
+    r, _ := ls.Run(context.Background(), tools.ToolCall{Input: `{"path":"."}`})
+    // 返回 cwd, isGit, platform, date, ls output
+}
 ```
 
-**与 Claude Code 的对比**：
+这里在系统提示词构建阶段就执行了 `ls` 工具，将当前目录的文件列表作为环境信息注入。这意味着 LLM 在用户提问之前就已经知道了项目的基本结构，减少了第一次搜索的开销。代价是系统提示词变长，但对于编码场景来说这是值得的。
 
-| 维度 | OpenCode Summarize | Claude Code Auto Compact |
-|------|-------------------|------------------------|
-| 触发方式 | 手动调用 `Summarize()` | 自动触发（token 阈值） |
-| 触发时机 | 用户决定 | `contextWindow - 13K buffer` |
-| 压缩策略 | 全量摘要 + 截断历史 | 四层渐进式压缩 |
-| 失败重试 | 无 | 连续失败熔断（3次） |
-| 模型选择 | 独立 summarizeProvider | 可使用主模型或 forked agent |
-| 摘要存储 | `session.SummaryMessageID` | 独立 store + 动态注入 |
+### 8.4 项目上下文注入
 
-**设计评价**：OpenCode 的 Summarize 是**手动触发**的，缺乏 Claude Code 的自动阈值检测（`getAutoCompactThreshold()`）。这意味着用户需要自己判断何时压缩上下文。好处是实现简单、行为可预测；坏处是长对话中可能错过最佳压缩时机。
+```go
+func getContextFromPaths() string {
+    onceContext.Do(func() {
+        contextContent = processContextPaths(workDir, contextPaths)
+    })
+    return contextContent
+}
+```
+
+`sync.Once` 确保上下文文件只读取一次。默认的 contextPaths 包括：
+
+```
+.github/copilot-instructions.md
+.cursorrules
+.cursor/rules/
+CLAUDE.md
+CLAUDE.local.md
+opencode.md
+opencode.local.md
+OpenCode.md
+```
+
+这些路径覆盖了主流 AI 编码工具的配置文件格式。OpenCode 采用了"兼容并蓄"的策略 -- 它读取 Claude Code 的 CLAUDE.md、Cursor 的 .cursorrules、Copilot 的 instructions.md，统一注入到自己的上下文中。用户从其他工具迁移到 OpenCode 时不需要重新写配置文件。
+
+文件读取使用并发 goroutine + WaitGroup，每个路径独立处理，最终通过 channel 收集结果。
 
 ---
 
-## 9. Title 生成机制
+## 9. Provider 抽象与流式重试
 
-### 9.1 异步标题生成
+### 9.1 baseProvider 泛型结构
 
 ```go
-// processGeneration 中
+type baseProvider[C ProviderClient] struct {
+    options providerClientOptions
+    client  C
+}
+```
+
+`baseProvider` 使用 Go 泛型参数化客户端类型。创建 Provider 时根据 `ModelProvider` 选择具体的客户端实现：
+
+```go
+switch providerName {
+case models.ProviderAnthropic:
+    return &baseProvider[AnthropicClient]{...}
+case models.ProviderOpenAI:
+    return &baseProvider[OpenAIClient]{...}
+case models.ProviderGemini:
+    return &baseProvider[GeminiClient]{...}
+// ... 更多 provider
+}
+```
+
+这种设计使得添加新的 Provider 只需要实现 `ProviderClient` 接口（`send` + `stream` 两个方法），无需修改 `baseProvider`。
+
+### 9.2 Anthropic 的思考模式
+
+```go
+func (a *anthropicClient) preparedMessages(...) anthropic.MessageNewParams {
+    var thinkingParam anthropic.ThinkingConfigParamUnion
+    if a.options.shouldThink != nil && a.options.shouldThink(messageContent) {
+        thinkingParam = anthropic.ThinkingConfigParamOfEnabled(
+            int64(float64(a.providerOptions.maxTokens) * 0.8),
+        )
+    }
+}
+```
+
+Anthropic 的 extended thinking 功能通过一个动态判断函数 `shouldThink` 控制。默认实现只检查用户消息中是否包含 "think"：
+
+```go
+func DefaultShouldThinkFn(s string) bool {
+    return strings.Contains(strings.ToLower(s), "think")
+}
+```
+
+思考 token 预算设为 `maxTokens * 0.8`，意味着 80% 的 token 预算分配给思考，20% 留给输出。这只在 Coder Agent 上启用（`agentName == config.AgentCoder`），Title 和 Summarizer 不需要。
+
+### 9.3 流式重试机制
+
+Anthropic client 的 `stream` 方法内置了重试循环：
+
+```go
+func (a *anthropicClient) stream(...) <-chan ProviderEvent {
+    eventChan := make(chan ProviderEvent)
+    go func() {
+        for {
+            attempts++
+            anthropicStream := a.client.Messages.NewStreaming(ctx, preparedMessages)
+            // ... 处理流
+            err := anthropicStream.Err()
+            retry, after, retryErr := a.shouldRetry(attempts, err)
+            if retry {
+                select {
+                case <-ctx.Done():
+                    // 取消
+                case <-time.After(time.Duration(after) * time.Millisecond):
+                    continue  // 重新建立流
+                }
+            }
+        }
+    }()
+}
+```
+
+重试只在 429（rate limit）和 529（overloaded）状态下触发，最多重试 8 次。退避策略是指数退避 + 20% 抖动。重试时整个流重新建立，之前已经发送到 `eventChan` 的事件不会撤回 -- 这意味着调用者可能收到部分重复的事件。但在 Agent 的 `streamAndHandleEvents` 中，这些事件只是追加内容到 assistantMsg，少量重复不会造成严重问题。
+
+---
+
+## 10. 设计精妙之处
+
+### 10.1 标题生成的完全异步
+
+```go
 if len(msgs) == 0 {
     go func() {
         defer logging.RecoverPanic("agent.Run", func() {
             logging.ErrorPersist("panic while generating title")
         })
         titleErr := a.generateTitle(context.Background(), sessionID, content)
-        if titleErr != nil {
-            logging.ErrorPersist(fmt.Sprintf("failed to generate title: %v", titleErr))
+        // 错误只记录日志，不影响主流程
+    }()
+}
+```
+
+标题生成使用 `context.Background()` 而非 `genCtx`，意味着即使用户取消了主请求，标题生成仍会继续。因为标题是会话的元数据，不属于对话的一部分。标题失败只记录日志，不返回错误 -- 因为标题对于对话来说是一个"nice-to-have"而非必需品。
+
+### 10.2 Attachment 的按需过滤
+
+```go
+if !a.provider.Model().SupportsAttachments && attachments != nil {
+    attachments = nil
+}
+```
+
+不是所有模型都支持图片等附件（例如某些本地模型或 GROQ）。在 Run 入口处检查模型的 `SupportsAttachments` 能力，不支持则静默过滤。这避免了在 Provider 层处理"模型不支持附件"的错误，将兼容性检查前置到了 Agent 层。
+
+### 10.3 Token 使用统计的精细化
+
+```go
+cost := model.CostPer1MInCached/1e6*float64(usage.CacheCreationTokens) +
+    model.CostPer1MOutCached/1e6*float64(usage.CacheReadTokens) +
+    model.CostPer1MIn/1e6*float64(usage.InputTokens) +
+    model.CostPer1MOut/1e6*float64(usage.OutputTokens)
+
+sess.PromptTokens = usage.InputTokens + usage.CacheCreationTokens
+sess.CompletionTokens = usage.OutputTokens + usage.CacheReadTokens
+```
+
+费用计算区分了 4 种 token 类型：普通输入、缓存创建、缓存读取、输出。其中缓存创建和读取的价格低于普通输入/输出。Token 统计中，`PromptTokens` 包含了缓存创建的 token（因为它们本质上也是输入），`CompletionTokens` 包含了缓存读取的 token。
+
+### 10.4 cleanMessages 的防御性过滤
+
+```go
+func (p *baseProvider[C]) cleanMessages(messages []message.Message) (cleaned []message.Message) {
+    for _, msg := range messages {
+        if len(msg.Parts) == 0 {
+            continue  // 跳过空消息
         }
-    }()
-}
-```
-
-**关键设计**：
-- **触发条件**：仅在新会话的第一条消息时（`len(msgs) == 0`）触发
-- **异步非阻塞**：在独立 goroutine 中运行，使用 `context.Background()` 不受用户取消影响
-- **panic 恢复**：使用 `logging.RecoverPanic` 包裹，标题生成失败不影响主对话
-- **独立 session**：标题生成会创建一个独立的子 session（`title-{parentSessionID}`）
-
-### 9.2 标题提示词
-
-```go
-func TitlePrompt(_ models.ModelProvider) string {
-    return `you will generate a short title based on the first message a user begins a conversation with
-- ensure it is not more than 50 characters long
-- the title should be a summary of the user's message
-- it should be one line long
-- do not use quotes or colons
-- the entire text you return will be used as the title`
-}
-```
-
-**设计评价**：50 字符限制 + 单行 + 无引号/冒号，这些约束非常适合 CLI 界面的窄显示空间。与 Claude Code 的标题生成（通常在 UI 中有更多空间）相比，这个约束更加严格。
-
----
-
-## 10. 费用追踪
-
-```go
-func (a *agent) TrackUsage(ctx context.Context, sessionID string, model models.Model, usage provider.TokenUsage) error {
-    cost := model.CostPer1MInCached/1e6*float64(usage.CacheCreationTokens) +
-        model.CostPer1MOutCached/1e6*float64(usage.CacheReadTokens) +
-        model.CostPer1MIn/1e6*float64(usage.InputTokens) +
-        model.CostPer1MOut/1e6*float64(usage.OutputTokens)
-
-    sess.Cost += cost
-    sess.CompletionTokens = usage.OutputTokens + usage.CacheReadTokens
-    sess.PromptTokens = usage.InputTokens + usage.CacheCreationTokens
-}
-```
-
-**设计洞察**：费用计算区分了**缓存创建**和**缓存读取**的不同价格。这是 Anthropic prompt caching 等特性的直接体现。
-
----
-
-## 11. 精妙设计分析
-
-### 11.1 事件通道的生命周期管理
-
-```go
-func (a *agent) Run(...) (<-chan AgentEvent, error) {
-    events := make(chan AgentEvent)
-    // ...
-    go func() {
-        defer func() {
-            a.Publish(pubsub.CreatedEvent, result)
-            events <- result
-            close(events)  // 关键：确保通道关闭
-        }()
-        // ... 处理逻辑
-    }()
-    return events, nil
-}
-```
-
-`defer` 块中先 Publish（通知所有订阅者），再发送最终事件到 `events` channel，最后 `close(events)`。这确保了：
-1. pubsub 订阅者收到最终事件
-2. 直接消费者（通过返回的 channel）收到最终事件
-3. channel 关闭，`range events` 循环正常退出
-
-### 11.2 Provider 事件的实时消息更新
-
-```go
-func (a *agent) processEvent(ctx context.Context, sessionID string, assistantMsg *message.Message, event provider.ProviderEvent) error {
-    switch event.Type {
-    case provider.EventContentDelta:
-        assistantMsg.AppendContent(event.Content)
-        return a.messages.Update(ctx, *assistantMsg)  // 每收到一个 delta 就持久化
-    case provider.EventThinkingDelta:
-        assistantMsg.AppendReasoningContent(event.Content)
-        return a.messages.Update(ctx, *assistantMsg)
-    // ...
+        cleaned = append(cleaned, message)
     }
+    return
 }
 ```
 
-**设计洞察**：每个 token 级别的 delta 都会触发一次数据库写入。这看起来效率低下，但在 CLI 场景中，这确保了：
-- 即使进程崩溃，已生成的内容也不会丢失
-- UI 可以实时从数据库读取最新状态
-- 简化了崩溃恢复逻辑
+在发送消息给 LLM 之前，过滤掉空消息。这是对上游数据完整性的防御 -- 如果消息存储中存在没有内容的消息（例如被取消的 assistant 消息），直接发送给 LLM 可能导致 API 错误。
 
-### 11.3 Monkey Patch 注释
+### 10.5 设计局限
 
-```go
-// Monkey patch for Copilot Sonnet-4 tool repetition obfuscation
-// if strings.HasPrefix(toolCall.Name, availableTool.Info().Name) &&
-//     strings.HasPrefix(toolCall.Name, availableTool.Info().Name+availableTool.Info().Name) {
-//     tool = availableTool
-//     break
-// }
-```
+**无最大迭代次数**：ReAct 循环没有迭代上限，完全依赖 LLM 自行判断何时停止。如果 LLM 陷入"工具调用死循环"，理论上会一直循环下去，直到 token 耗尽或用户手动取消。
 
-注释掉的代码暗示了 Copilot Sonnet-4 模型存在**工具名混淆**问题（可能重复工具名称），但当前版本选择了不启用此修补。这反映了 OpenCode 在面对不同 LLM provider 的 quirks 时的实用主义态度。
+**工具顺序执行**：同一响应中的多个工具调用按顺序执行，不支持并行。LLM 请求 3 个文件读取时，需要依次等待。对于只读工具，并行执行是安全的，可以显著提升效率。
+
+**摘要无自动触发**：`AutoCompact` 配置存在但未实现。长对话中 token 增长不受控，依赖用户手动触发摘要。
+
+**EventToolUseDelta 被忽略**：Provider 层产生了工具参数的流式 delta 事件，但 Agent 层注释掉了对它的处理。这意味着工具参数只有在 `EventToolUseStop` 时才能获得完整内容，无法实现"参数流式显示"的 UI 效果。
 
 ---
 
-## 12. 与 Claude Code Agent 循环的对比
+## 11. 总结
 
-### 12.1 架构对比
+OpenCode 的 Agent 循环系统是一个**事件驱动的 ReAct 循环**，核心设计可以用"简洁务实"四个字概括。
 
-| 维度 | OpenCode | Claude Code |
-|------|----------|-------------|
-| **语言** | Go | TypeScript |
-| **循环载体** | `for` + goroutine + channel | `async function*` 生成器 |
-| **状态管理** | `msgHistory` 原地 append | 不可变 State 整体替换 |
-| **事件模型** | 泛型 pubsub.Broker + chan | AsyncGenerator + SDK Message |
-| **上下文压缩** | 手动 Summarize + 截断 | 四层渐进式自动压缩 |
-| **错误恢复** | 无自动恢复 | Prompt Too Long / Max Tokens / Fallback Model |
-| **子 Agent** | Task Agent（静态角色） | Fork/Remote/In-Process/Dream（动态类型） |
-| **工具并发** | 顺序执行 | 并发安全工具并行 + 非并发安全串行 |
-| **权限系统** | 基础 permission 检查 | 5 层权限防线（validate/permission/hook/policy/classifier） |
-| **Token 预算** | 无（依赖模型默认 maxTokens） | 自主 token 预算 + 自动调整 |
-| **费用追踪** | 内置（区分缓存/非缓存） | 通过 Session 统计 |
+**做得好的地方**：
+- Go 惯用法的运用（channel、goroutine、sync.Map、context）与语言特性高度契合
+- 泛型 pubsub.Broker 实现了一次编写、全项目复用
+- 两层事件模型（Provider 细粒度 vs Agent 粗粒度）合理隔离了关注点
+- 每个 delta 事件都持久化，提供了崩溃安全保证
+- 多 Agent 角色分工清晰，各自拥有独立的 Provider 和工具集
+- 摘要消息的角色转换（Assistant -> User）是一个经过思考的设计
 
-### 12.2 设计哲学差异
+**可以改进的地方**：
+- 缺少 ReAct 循环的最大迭代次数保护
+- 工具调用串行执行，只读工具可以并行
+- 自动摘要功能未实现
+- MCP 工具的动态加载缺少热更新能力
+- 缺少 Prompt Too Long 等错误的自动恢复机制
 
-**OpenCode：极简主义**
-- 代码行数约 550 行（核心 agent.go）
-- 3 种事件类型
-- 手动触发压缩
-- 顺序工具执行
-- 无自动错误恢复
-
-**Claude Code：功能完备主义**
-- 代码行数数千行（分散在多个模块）
-- 十几种消息/事件类型
-- 自动四层压缩
-- 并发工具执行
-- 完整的错误恢复链路
-
-### 12.3 适用场景
-
-- **OpenCode** 适合：CLI 工具、轻量级编码助手、资源受限环境、可预测行为
-- **Claude Code** 适合：复杂项目、长时间对话、需要高并发工具、需要自主上下文管理
-
----
-
-## 13. 总结
-
-OpenCode 的 Agent 循环系统是一个**精简但功能完整**的 ReAct 循环实现。它的核心优势在于：
-
-1. **简洁性**：核心循环不到 600 行，逻辑清晰，易于理解和维护
-2. **Go 惯用法**：channel、goroutine、sync.Map、context 的合理使用
-3. **泛型复用**：pubsub.Broker 的泛型设计实现了一次编写、多处使用
-4. **Provider 抽象**：统一了 Anthropic、OpenAI、Gemini、Bedrock 等多 provider 的差异
-
-同时，与 Claude Code 相比，它在以下方面存在明显差距：
-
-1. **缺乏自动上下文压缩**：需要用户手动触发 Summarize
-2. **缺乏错误恢复**：Prompt Too Long 等场景下无法自动恢复
-3. **缺乏工具并发**：工具调用严格按顺序执行
-4. **缺乏动态 Agent 扩展**：Agent 角色是预定义的，不支持运行时加载
-
-这些差距不是设计缺陷，而是**产品定位不同**的必然结果：OpenCode 定位为一个轻量的 CLI 工具，而 Claude Code 定位为一个全功能的编码代理。
+这些局限不是设计缺陷，而是项目当前阶段的自然结果 -- 作为一个开源的轻量级 CLI 工具，优先保证核心链路的正确性，复杂功能留待后续迭代。
