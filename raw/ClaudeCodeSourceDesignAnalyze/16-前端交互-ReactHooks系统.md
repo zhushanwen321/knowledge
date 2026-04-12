@@ -219,12 +219,12 @@ graph TD
     subgraph BinarySearch[二分查找优化]
         BS1[offsets数组单调递增]
         BS2[二分查找替代线性扫描]
-        BS3[27k消息: O(n) → O(log n)]
+        BS3["27k消息: O(n) -> O(log n)"]
         BS1 --> BS2
         BS2 --> BS3
     end
 
-    subgraph OViewport[O(viewport)保障]
+    subgraph OViewport["O(viewport)保障"]
         O1[MAX_MOUNTED_ITEMS = 300]
         O2[位置裁剪]
         O3[fiber分配与视口成比例]
@@ -263,38 +263,25 @@ graph TD
 ### ReplBridge 熔断器模式
 
 ```mermaid
-stateDiagram-v2
-    [*] --> Normal: 初始化
+flowchart TD
+    Start([开始]) --> Init
 
-    state Normal {
-        [*] --> InitReplBridge
-        InitReplBridge --> Success: 成功
-        InitReplBridge --> Failure: 失败
-        Success --> [*]
+    subgraph Normal[Normal 状态]
+        Init[InitReplBridge] --> Success[成功]
+        Init --> Failure[失败]
         Failure --> TrackFailure
-        TrackFailure --> CheckCount{连续失败次数?}
-        CheckCount --> Reset: < 3次
-        CheckCount --> CircuitBreaker: >= 3次
-        Reset --> InitReplBridge
+        TrackFailure --> CheckCount{失败次数}
+        CheckCount -->|小于3次| Reset[重试]
+        CheckCount -->|达到3次| CB
+        Reset --> Init
     end
 
-    state CircuitBreaker {
-        [*] --> PermanentStop
-        PermanentStop --> LogData[记录Datadog数据<br/>top stuck client: 2879次/天401]
+    subgraph CB[CircuitBreaker 熔断]
+        CBStart([开始]) --> PermanentStop[永久停止]
+        PermanentStop --> LogData["记录Datadog数据(2879次/天401)"]
     end
 
-    Normal --> CircuitBreaker: consecutiveFailures >= 3
-    CircuitBreaker --> [*]: Session级别永久停止
-
-    note right of Normal
-        replBridgeEnabled翻转
-        不重置consecutiveFailuresRef
-    end note
-
-    note right of CircuitBreaker
-        熔断后无论replBridgeEnabled
-        如何变化都不再重试
-    end note
+    Normal -->|failures reach threshold| CB
 ```
 
 ### ReplBridge 额外架构设计

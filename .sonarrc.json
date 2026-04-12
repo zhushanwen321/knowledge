@@ -1,0 +1,54 @@
+{
+  "mermaid-sonar": {
+    "rules": {
+      "syntax-validation": {
+        "enabled": true,
+        "severity": "error"
+      },
+      "max-nodes": {
+        "enabled": true,
+        "severity": "warning"
+      },
+      "max-edges": {
+        "enabled": true,
+        "severity": "warning"
+      },
+      "graph-density": {
+        "enabled": true,
+        "severity": "warning"
+      },
+      "cyclomatic-complexity": {
+        "enabled": true,
+        "severity": "warning"
+      },
+      "max-branch-width": {
+        "enabled": true,
+        "severity": "warning"
+      },
+      "layout-hint": {
+        "enabled": true,
+        "severity": "info"
+      },
+      "long-labels": {
+        "enabled": true,
+        "severity": "info"
+      },
+      "horizontal-width-readability": {
+        "enabled": true,
+        "severity": "warning"
+      },
+      "vertical-height-readability": {
+        "enabled": true,
+        "severity": "warning"
+      },
+      "disconnected-components": {
+        "enabled": true,
+        "severity": "warning"
+      },
+      "horizontal-chain-too-long": {
+        "enabled": true,
+        "severity": "info"
+      }
+    }
+  }
+}

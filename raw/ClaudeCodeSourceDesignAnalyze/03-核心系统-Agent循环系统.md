@@ -121,7 +121,7 @@ flowchart TD
     end
 
     subgraph 差异化内容
-        E[directive 文本块<br/>(每个子Agent不同)]
+        E["directive 文本块<br/>(每个子Agent不同)"]
     end
 
     C --> D
@@ -757,7 +757,7 @@ flowchart TD
     D -->|否| E[抛出异常]
     D -->|是| F[切换到备用模型<br/>currentModel = fallbackModel]
 
-    F --> G[清空状态<br/>assistantMessages = []<br/>toolResults = []<br/>toolUseBlocks = []]
+    F --> G["清空状态<br/>assistantMessages = []<br/>toolResults = []<br/>toolUseBlocks = []"]
     G --> H[丢弃执行器<br/>streamingToolExecutor.discard]
     H --> I[创建新执行器]
     I --> J[重试]

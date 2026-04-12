@@ -347,8 +347,8 @@ graph LR
 
     subgraph Pool["StylePool.intern 流程"]
         E[原始样式] --> F[hasVisibleSpaceEffect?]
-        F -->|是| G[rawId << 1 | 1]
-        F -->|否| H[rawId << 1 | 0]
+        F -->|是| G["rawId << 1 | 1"]
+        F -->|否| H["rawId << 1 | 0"]
         G --> I[奇数 ID]
         H --> J[偶数 ID]
     end

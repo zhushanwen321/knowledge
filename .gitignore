@@ -17,3 +17,8 @@ Thumbs.db
 
 # outputs（如果包含临时文件）
 outputs/tmp/
+
+# Node.js
+node_modules/
+package-lock.json
+.playwright-mcp/
