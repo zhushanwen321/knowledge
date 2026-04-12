@@ -10,7 +10,7 @@ OpenCode 的 LSP 集成不仅仅是"启动一个语言服务器"。围绕 `Works
 
 整个系统形成了一条清晰的数据管线：
 
-```
+```text
 文件系统变更 -> fsnotify 事件 -> WorkspaceWatcher 过滤/防抖 -> LSP 通知 -> 诊断缓存 -> AI 工具消费
 ```
 
@@ -336,7 +336,7 @@ func waitForLspDiagnostics(ctx context.Context, filePath string, lsps map[string
 
 `getDiagnostics` 将缓存中的诊断按文件级和项目级分组，格式化为结构化文本：
 
-```
+```text
 Error: path/to/file.go:10:5 [compiler] undefined: foo
 Warn: path/to/file.go:12:1 [lint] unused variable
 

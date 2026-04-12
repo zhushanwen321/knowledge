@@ -34,7 +34,7 @@ Claude Code 是 Anthropic 开发的编程 Agent 系统，采用**极简核心 + 
 
 ### 四层架构
 
-```
+```text
 ┌─────────────────────────────────────────────────────────────────────┐
 │  第1层：入口层 (Entry Layer)                                         │
 │  cli.tsx → main.tsx → REPL.tsx (交互式)                              │
@@ -72,7 +72,7 @@ Claude Code 是 Anthropic 开发的编程 Agent 系统，采用**极简核心 + 
 
 ### 核心 Agent 循环
 
-```
+```text
 User → messages[] → Claude API → response
                               ↓
                     stop_reason == "tool_use"?
@@ -144,7 +144,7 @@ User → messages[] → Claude API → response
 
 ### 权限控制（6 层防线）
 
-```
+```text
 1. validateInput() ── 工具级输入验证
 2. checkPermissions() ── 工具级权限检查
 3. Pre/Post Hooks ── 规则匹配

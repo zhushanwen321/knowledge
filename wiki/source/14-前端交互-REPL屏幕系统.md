@@ -21,7 +21,7 @@ Claude Code 的 REPL 不是简单的"读取-求值-打印循环"，而是一个�
 
 ### 分层架构
 
-```
+```text
 AlternateScreen (alt buffer, 终端全屏控制)
   └─ KeybindingSetup (快捷键上下文提供者)
      └─ FullscreenLayout
@@ -34,7 +34,7 @@ AlternateScreen (alt buffer, 终端全屏控制)
 
 ### 核心数据流
 
-```
+```text
 用户输入 → onSubmit → handlePromptSubmit → processUserInput
                                               ↓
                                     queryGuard.reserve()

@@ -8,7 +8,7 @@ Hooks 系统的设计参考了 Claude Code 的 Hooks 规范，但做了差异化
 
 ## 架构总览
 
-```
+```text
                     hooks.json 配置文件
                           |
                     +-----------+
@@ -181,7 +181,7 @@ Registry 对每个事件类型提供 `preview_*()` 和 `run_*()` 方法。previe
 
 以 PreToolUse 为例，完整执行流程如下：
 
-```
+```text
 1. hook_runtime.rs 构造 PreToolUseRequest
    |
 2. registry.preview_pre_tool_use() -> 生成 HookRunSummary 列表
@@ -368,7 +368,7 @@ Hook 系统采用"失败开放"（fail-open）策略：
 
 ### Hook 在 Agent 循环中的触发点
 
-```
+```text
 Session.startup / resume / clear
   -> run_pending_session_start_hooks()
      -> 注入 additional_contexts 作为 DeveloperInstructions

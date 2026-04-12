@@ -30,7 +30,7 @@ file-search 没有自己实现 BM25 搜索。它使用两个成熟 crate 的组�
 
 搜索系统采用 walker + matcher 双线程模型：
 
-```
+```text
 walker_worker（遍历线程）          matcher_worker（匹配线程）
     |                                    |
     | WalkBuilder 遍历目录树             | select! 事件循环
@@ -77,7 +77,7 @@ walker 使用 `require_git(true)` 标志，使 `.gitignore` 行为与 git 本身
 
 ### 2.1 模块结构
 
-```
+```text
 git-utils/src/
 ├── lib.rs          # 公共类型：GitSha, GhostCommit
 ├── operations.rs   # 底层 git 命令执行
@@ -176,7 +176,7 @@ info 模块是唯一的异步模块，所有 git 命令通过 `tokio::process::C
 
 FileWatcher 支持多个独立订阅者，每个订阅者有自己关注的路径集合和独立的事件接收通道：
 
-```
+```text
 notify::RecommendedWatcher
     │
     │ 原始文件系统事件

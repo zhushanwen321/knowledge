@@ -26,7 +26,7 @@ source_path: raw/ClaudeCodeSourceDesignAnalyze/15-前端交互-ReactUI组件系�
 
 Claude Code 采用 React + Ink（自研终端 UI 渲染器）+ Yoga（Flexbox 布局引擎）的技术栈。组件层级为：
 
-```
+```text
 App (根组件，提供全局 Context)
 ├── FpsMetricsProvider / StatsProvider / AppStateProvider
 └── REPL (屏幕组件，真正的 UI 编排层)

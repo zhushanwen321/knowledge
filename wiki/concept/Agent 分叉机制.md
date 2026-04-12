@@ -27,7 +27,7 @@ ForkTool 实现了 Agent 分叉：
 
 ## 分叉策略
 
-```
+```text
 原始 Agent (Turn N)
     ├─ Fork 1: 方案 A 探索
     │    └─ 独立消息历史
@@ -40,7 +40,7 @@ ForkTool 实现了 Agent 分叉：
 
 ## 分叉流程
 
-```
+```text
 触发 ForkTool
     │
     ▼

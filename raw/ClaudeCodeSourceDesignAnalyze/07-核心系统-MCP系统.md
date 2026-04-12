@@ -435,7 +435,7 @@ function setMcpAuthCacheEntry(serverId: string): void {
 **解决的问题**：企业环境中，用户已通过 IdP（身份提供商）登录，无需再次浏览器授权即可访问 MCP 服务器。
 
 **技术链**：
-```
+```text
 用户 IdP 登录 → id_token → RFC 8693 Token Exchange → ID-JAG → RFC 7523 JWT Bearer → MCP access_token
 ```
 
@@ -605,7 +605,7 @@ export async function getMcpHeadersFromHelper(serverName, config): Promise<Recor
 4. 或在 claude.ai 网页启用连接器
 
 **代码路径**：
-```
+```text
 getClaudeCodeMcpConfigs()  →  collectMcpServers()  →  connectToServer()  →  fetchToolsForClient()
      ↓                             ↓                        ↓                       ↓
   合并所有作用域配置          按批次并发连接          创建传输实例          发现工具/命令/资源

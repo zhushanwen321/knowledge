@@ -93,7 +93,7 @@ func Execute() {
 
 rootCmd 的 `RunE` 是整个应用的核心编排函数。执行流程严格遵循依赖链：
 
-```
+```text
 目录处理 → 配置加载 → 数据库连接 → App 组装 → MCP 初始化 → 模式分支
 ```
 
@@ -235,7 +235,7 @@ graph TB
 
 LSP 初始化在后台 goroutine 中完成，每个 LSP 服务器独立初始化：
 
-```
+```text
 遍历配置中的 LSP 服务器
     → 每个 LSP 启动独立 goroutine
         → 创建 LSP Client

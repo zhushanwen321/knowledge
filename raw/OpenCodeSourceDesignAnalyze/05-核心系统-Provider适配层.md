@@ -565,7 +565,7 @@ graph TB
 
 所有 Client 的 `stream` 方法遵循相同模式：
 
-```
+```go
 创建 eventChan (chan ProviderEvent)
 启动 goroutine {
     for {

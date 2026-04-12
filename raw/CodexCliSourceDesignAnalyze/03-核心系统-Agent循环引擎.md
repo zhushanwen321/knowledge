@@ -366,7 +366,7 @@ async fn handle_task_abort(self: &Arc<Self>, task: RunningTask, reason: TurnAbor
 
 **中断历史标记**：用户中断会被记录为一个特殊的 user message：
 
-```
+```text
 <turn_aborted>
 The user interrupted the previous turn on purpose. Any running unified exec
 processes may still be running in the background.
@@ -599,7 +599,7 @@ pub(crate) fn agent_status_from_event(msg: &EventMsg) -> Option<AgentStatus> {
 
 Turn 的生命周期可以概括为：
 
-```
+```text
 PendingInit
     |
     v (收到 UserInput/UserTurn)
@@ -716,7 +716,7 @@ Codex 的 turn 是原子执行单位。一次 Submission 触发一个 turn，tur
 
 ### 10.4 双层循环设计
 
-```
+```text
 submission_loop (进程级，一直运行到 Shutdown)
   └── RegularTask.run (task级，可能有多次循环)
        └── run_turn (turn级，可能有多次模型调用)

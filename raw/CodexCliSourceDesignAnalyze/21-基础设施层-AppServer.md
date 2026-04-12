@@ -28,7 +28,7 @@ App Server 支持两种运行模式，共享同一套 `MessageProcessor` 内核�
 
 通过命令行启动为独立进程，监听 stdio 或 WebSocket：
 
-```
+```text
 codex-app-server --listen stdio://
 codex-app-server --listen ws://127.0.0.1:8080
 ```
@@ -44,7 +44,7 @@ codex-app-server --listen ws://127.0.0.1:8080
 
 在 CLI 进程内部直接运行，用内存通道替代网络传输：
 
-```
+```text
 InProcessStartArgs -> start() -> InProcessClientHandle
 ```
 
@@ -60,7 +60,7 @@ TUI 和 exec 表面通过 `codex-app-server-client` crate 调用此模式。所�
 
 ### 1.3 Server 生命周期
 
-```
+```text
 启动
  |
  |-- 解析配置 + 加载云需求
@@ -151,7 +151,7 @@ pub enum AppServerTransport {
 
 消息处理分为两层：
 
-```
+```text
 MessageProcessor（message_processor.rs, 1128行）
  |-- 处理 Initialize 握手
  |-- 处理配置类请求（ConfigRead/Write、FsRead/Write、FsWatch）
@@ -200,7 +200,7 @@ pub(crate) struct CodexMessageProcessor {
 
 以 `ThreadStart` 为例的完整链路：
 
-```
+```text
 Client 发送 JSON-RPC request
     |
     v
@@ -310,7 +310,7 @@ thread_start():
 
 Exec Server 提供命令执行和文件系统操作的抽象层，使 App Server 可以在本地或远程执行命令。
 
-```
+```text
 App Server
     |
     v
@@ -388,7 +388,7 @@ App Server 选择复杂度的原因是它的目标场景（VSCode 插件）需�
 
 ### 8.1 分层隔离
 
-```
+```text
 传输层 (transport/)     -- 负责 IO 和连接管理
      |
 处理器层 (message_processor + codex_message_processor)  -- 负责业务逻辑
@@ -524,7 +524,7 @@ App Server 通过 `ExecBackend` trait 调用 Exec Server（本地或远程），
 
 `CodexMessageProcessor` 中的 `active_login` 字段管理认证流程的状态：
 
-```
+```text
 None -> ActiveLogin::Browser { shutdown_handle, login_id }
      -> ActiveLogin::DeviceCode { cancel, login_id }
      -> None (认证完成或取消)

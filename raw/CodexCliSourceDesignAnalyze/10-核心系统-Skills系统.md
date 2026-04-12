@@ -8,7 +8,7 @@ Skills 系统的设计哲学是"渐进式披露"（Progressive Disclosure）：S
 
 ## 架构总览
 
-```
+```text
                     配置层 (ConfigLayerStack)
                           |
              +------------+------------+
@@ -169,7 +169,7 @@ YAML frontmatter 是唯一始终在上下文中的部分，其中的 `name` 和 
 
 Skill 的标准目录结构：
 
-```
+```text
 skill-name/
   ├── SKILL.md          (必需，指令主体)
   ├── agents/
@@ -303,7 +303,7 @@ Skill 被触发后，完整的注入流程在 `core/src/codex.rs` 中串联：
 
 每个被触发的 Skill 都会从磁盘读取完整的 SKILL.md 内容，包装在 `<skill>...</skill>` 标签中注入。标签结构为：
 
-```
+```text
 <skill>
 <name>skill-creator</name>
 <path>/path/to/SKILL.md</path>

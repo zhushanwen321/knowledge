@@ -138,7 +138,7 @@ Agent 的 spawn 过程采用了两阶段提交的 SpawnReservation 模式：
 
 Thread 在 Codex 中代表一个独立的 Agent 会话。其层次结构如下：
 
-```
+```text
 ThreadManager (入口)
   -> ThreadManagerState (共享状态)
      -> HashMap<ThreadId, Arc<CodexThread>> (线程注册表)
@@ -190,7 +190,7 @@ ThreadManager (入口)
 
 `resume_agent_from_rollout()` 不仅恢复单个线程，还会递归恢复其所有子 Agent。它通过 BFS 遍历 state DB 中记录的 thread-spawn 边，逐个恢复子线程：
 
-```
+```text
 resume root thread
   -> BFS queue: [(root_id, depth)]
      -> for each child in state_db:
@@ -259,7 +259,7 @@ struct InterAgentCommunication {
 
 Agent 的生命周期状态通过 `AgentStatus` 枚举表示：
 
-```
+```text
 PendingInit -> Running -> Completed(msg)
                      |-> Errored(msg)
                      |-> Interrupted -> Running (可恢复)

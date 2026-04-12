@@ -81,7 +81,7 @@ pub(crate) struct App {
 
 App 的主循环在 `App::run()` 方法中（行 3594-3995）。这是一个基于 `tokio::select!` 的四路复用事件循环：
 
-```
+```text
                     tokio::select!
                         |
           +-------------+-------------+-------------+
@@ -134,7 +134,7 @@ loop {
 
 `App::run()` 的启动阶段（行 3594-3880）做了大量准备工作：
 
-```
+```text
 run_main (lib.rs)
   |-- 解析 CLI 参数
   |-- 加载配置
@@ -163,7 +163,7 @@ run_main (lib.rs)
 
 Codex CLI 的 TUI 事件系统分为三层：
 
-```
+```text
 crossterm Event (终端原始事件)
     |
     v
@@ -387,7 +387,7 @@ pub fn restore() -> Result<()>       // 恢复终端状态
 
 `draw()` 方法实现了一个精心设计的绘制流程：
 
-```
+```text
 1. 准备 resume action（如果是 ^Z 恢复后）
 2. 计算 pending viewport 调整（终端大小变化时）
 3. stdout.sync_update {          // 同步更新，避免闪烁
@@ -406,7 +406,7 @@ pub fn restore() -> Result<()>       // 恢复终端状态
 
 crossterm 的 `EventStream` 会在后台线程持续读取 stdin。当 TUI 需要运行外部程序（如编辑器）时，必须完全释放 stdin，而不仅仅是停止轮询。`EventBroker` 通过状态机实现这一点：
 
-```
+```text
 EventBrokerState:
   Paused  -- 底层 EventStream 已 drop，stdin 完全释放
   Start   -- 下次 poll 时创建新的 EventStream
@@ -419,7 +419,7 @@ EventBrokerState:
 
 `FrameRequester` 采用 Actor 模式设计，将帧调度逻辑独立为一个 tokio task：
 
-```
+```text
 Widget/Background Task
     |
     | schedule_frame() / schedule_frame_in(dur)
@@ -466,7 +466,7 @@ fn poll_next(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self
 
 Onboarding 是新用户的引导流程，通过 `OnboardingScreen`（`onboarding/onboarding_screen.rs`）实现，包含三个步骤：
 
-```
+```text
 Step::Welcome    -- 欢迎页面（ASCII 动画）
 Step::Auth       -- 登录认证（ChatGPT 账号 / API Key）
 Step::TrustDirectory -- 目录信任确认
@@ -510,7 +510,7 @@ Resume 和 Fork 在 `App::run()` 和 `run_ratatui_app` 中都可以触发，分�
 
 `AppServerSession`（`app_server_session.rs`，1,432 行）是 TUI 层与 App Server 之间的桥梁，封装了所有 RPC 调用：
 
-```
+```text
 App (TUI)
   |
   | 方法调用（start_thread, resume_thread, fork_thread, ...）
@@ -545,7 +545,7 @@ AppServerClient
 
 每个线程（包括主线程和子 Agent 线程）都有独立的事件通道：
 
-```
+```text
 ThreadEventChannel {
     sender: mpsc::Sender<ThreadBufferedEvent>,
     receiver: Option<mpsc::Receiver<ThreadBufferedEvent>>,
@@ -570,7 +570,7 @@ enum ThreadBufferedEvent {
 
 一个完整的用户操作（如发送消息）的数据流：
 
-```
+```text
 1. 用户在 ChatWidget 输入文本并按 Enter
 2. ChatWidget 发送 AppEvent::CodexOp(Op::UserMessage{text}) 通过 AppEventSender
 3. App::handle_event 收到 CodexOp，调用 submit_active_thread_op

@@ -28,7 +28,7 @@ CLI 入口系统是用户与 Codex 交互的第一道关卡，涵盖参数解析
 
 `cli/src/main.rs` 是 Codex CLI 的主入口点，采用经典的 Rust CLI 分层架构：
 
-```
+```text
 main() -> arg0_dispatch_or_else() -> cli_main()
                                          |
                                     MultitoolCli::parse()
@@ -114,7 +114,7 @@ Codex CLI 定义了 20+ 个子命令，按功能层次可以分为以下几类�
 
 `cli_main` 中的分发逻辑是一个大型 `match` 表达式，每个分支遵循统一模式：
 
-```
+```text
 1. reject_remote_mode_for_subcommand() -- 非 TUI 子命令不支持 --remote
 2. prepend_config_flags() -- 将顶层 -c 参数传播到子命令
 3. 调用对应模块的 run_main()
@@ -258,7 +258,7 @@ let (session_id, prompt) = if raw.last && raw.prompt.is_none() {
 
 Exec 的完整执行链路如下：
 
-```
+```text
 run_main()
   -> 解析 CLI 参数、加载配置
   -> 确定 InitialOperation（UserTurn / Review）
@@ -367,7 +367,7 @@ static CHATGPT_TOKEN: LazyLock<RwLock<Option<TokenData>>> = ...;
 
 `chatgpt_client.rs` 封装了向 ChatGPT Backend API 发送 GET 请求的逻辑：
 
-```
+```text
 请求构造：
   URL: {chatgpt_base_url}{path}
   Headers:
@@ -382,7 +382,7 @@ static CHATGPT_TOKEN: LazyLock<RwLock<Option<TokenData>>> = ...;
 
 `codex apply <task_id>` 命令的实现链路：
 
-```
+```text
 1. 加载配置、初始化 ChatGPT token
 2. GET /wham/tasks/{task_id} 获取任务详情
 3. 从任务响应中提取 current_diff_task_turn
@@ -410,7 +410,7 @@ CLI 入口设计了一个优雅的配置覆盖传播机制，确保用户在命�
 
 ### 6.1 三层覆盖体系
 
-```
+```text
 1. 顶层 MultitoolCli 的 config_overrides
 2. 子命令自身的 config_overrides（如 exec_cli.config_overrides）
 3. --enable/--disable feature toggles

@@ -21,7 +21,7 @@ Codex CLI 的网络层是其与外部世界交互的桥梁，涵盖了从底层 
 
 网络层采用四层架构，每层有明确的职责边界：
 
-```
+```text
                     +------------------------+
                     |  业务层（core/cli）      |
                     +-----------+------------+
@@ -281,7 +281,7 @@ SSE 处理是 `codex-api` 最复杂的部分（`codex-api/src/sse/responses.rs`�
 
 策略决策的核心流程在 `network_policy.rs` 的 `evaluate_host_policy` 中：
 
-```
+```text
 请求到达
   |
   v
@@ -511,7 +511,7 @@ NetworkProxy::builder()
 
 错误处理采用了精心设计的三层映射：
 
-```
+```text
 reqwest::Error
   -> TransportError（codex-client，传输层错误）
     -> ApiError（codex-api，API 语义错误）

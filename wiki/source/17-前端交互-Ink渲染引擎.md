@@ -28,7 +28,7 @@ Claude Code 未使用现成 Ink 库，而是自研了一套完整的 React 终�
 
 ## 渲染管线
 
-```
+```text
 React Tree → Reconciler → Yoga Layout → Output (操作队列)
                                              ↓
                                 Screen 缓冲 → Diff → 优化 → 终端写入

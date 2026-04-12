@@ -191,7 +191,7 @@ type Suscriber[T any] interface {
 
 ### 桥接架构
 
-```
+```text
 后端服务.Publish()
     |
     v
@@ -280,7 +280,7 @@ case <-ctx.Done():
 
 ## 生命周期管理全貌
 
-```
+```text
 应用启动
   |
   v

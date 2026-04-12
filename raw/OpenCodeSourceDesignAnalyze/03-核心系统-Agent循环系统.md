@@ -110,7 +110,7 @@ flowchart TD
     H --> I
 
     I --> J{SummaryMessageID 非空?}
-    J -->|是| K[截断历史: msgs = msgs[summaryIdx:]]
+    J -->|是| K["截断历史: msgs = msgs[summaryIdx:]"]
     J -->|否| L[跳过截断]
     K --> M[将摘要消息角色改为 User]
     L --> M
@@ -672,7 +672,7 @@ func getContextFromPaths() string {
 
 `sync.Once` 确保上下文文件只读取一次。默认的 contextPaths 包括：
 
-```
+```text
 .github/copilot-instructions.md
 .cursorrules
 .cursor/rules/

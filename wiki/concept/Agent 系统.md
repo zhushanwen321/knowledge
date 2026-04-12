@@ -72,7 +72,7 @@ export type ToolUseContext = {
 
 ## Agent 执行流程
 
-```
+```text
 AgentTool 调用
     │
     ▼

@@ -131,7 +131,7 @@ confidence: high
 
 两层结构（`types.ts`）：
 
-```
+```text
 VimState
   ├── INSERT mode -- 追踪 insertedText（用于 dot-repeat）
   └── NORMAL mode -- CommandState 状态机

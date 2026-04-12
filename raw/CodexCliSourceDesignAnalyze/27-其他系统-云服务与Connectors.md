@@ -6,7 +6,7 @@
 
 Codex CLI 的云服务层由多个协作 crate 组成，提供远端任务执行、企业策略管控、第三方连接器和 API 代理等能力。这些模块将 CLI 从纯本地工具扩展为云端协作平台，支持企业管理员统一管控开发环境。
 
-```
+```text
 codex cloud (CLI 子命令)
     |
     +-- cloud-tasks/          TUI 交互层 + 命令行入口
@@ -49,7 +49,7 @@ codex cloud (CLI 子命令)
 
 ### 1.2 任务生命周期
 
-```
+```text
 用户提交 prompt + environment + git_ref
     |
     v
@@ -102,7 +102,7 @@ Apply 操作不是在云端执行，而是在本地通过 `git apply` 完成。`
 
 TUI 主循环（`lib.rs` 的 `run_main`）采用 `tokio::select!` 事件驱动模型：
 
-```
+```rust
 tokio::select! {
     redraw_rx  --> 处理合并帧请求（spinner 动画、paste-burst flush）
     rx         --> 处理 AppEvent（任务加载完成、diff 加载完成、apply 结果等）
@@ -144,7 +144,7 @@ cloud-requirements 是企业安全管控的核心环节。它从 ChatGPT 后端�
 
 ### 2.2 加载流程
 
-```
+```text
 CloudRequirementsService::fetch()
     |
     +-- 检查认证类型和计费计划（仅 business/enterprise）

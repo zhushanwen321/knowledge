@@ -486,7 +486,7 @@ func waitForLspDiagnostics(ctx context.Context, filePath string, lsps map[string
 
 `getDiagnostics` 函数将缓存中的诊断格式化为人类可读的文本输出。按文件和项目分组，每组最多显示 10 条，按严重程度（Error > Warn > Info > Hint）排序：
 
-```
+```text
 Error: path/to/file.go:10:5 [compiler][ Undefined] undefined: foo
 Warn: path/to/file.go:12:1 [lint] unused variable
 

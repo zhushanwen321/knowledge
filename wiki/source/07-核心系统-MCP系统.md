@@ -33,7 +33,7 @@ MCP (Model Context Protocol) 是 Anthropic 提出的开放协议，旨在解决 
 
 ### 整体分层架构
 
-```
+```text
 ┌─────────────────────────────────────────────────────────────┐
 │                    Agent (Claude Model)                      │
 │         对 MCP 工具与内置工具无感知，统一调用                  │
@@ -178,7 +178,7 @@ type MCPServerConnection =
 ### 6. XAA (Cross-App Access) 跨应用访问
 
 **技术链**：
-```
+```text
 用户 IdP 登录 → id_token → RFC 8693 Token Exchange → ID-JAG → RFC 7523 JWT Bearer → MCP access_token
 ```
 

@@ -22,7 +22,7 @@ Codex CLI 的 MCP（Model Context Protocol）集成是整个系统中代码量�
 
 `McpConnectionManager` 是整个 MCP 客户端侧的核心枢纽。它管理多个 MCP Server 连接，聚合所有 Server 的工具，并以统一的接口暴露给 Codex 核心层。
 
-```
+```text
 McpConnectionManager
     |-- clients: HashMap<String, AsyncManagedClient>  // 每个 server 一个 client
     |-- server_origins: HashMap<String, String>        // server 来源信息
@@ -55,7 +55,7 @@ struct AsyncManagedClient {
 4. 监控任务在后台等待各自 Server 的初始化完成，然后发射启动状态事件
 5. 所有监控任务完成后，发送 `McpStartupComplete` 汇总事件
 
-```
+```text
 时间线：
 t0: 为 3 个 Server 创建 AsyncManagedClient（无阻塞）
 t0: spawn 3 个监控任务 + 返回 manager
@@ -105,7 +105,7 @@ pub const MCP_SANDBOX_STATE_METHOD: &str = "codex/sandbox-state/update";
 
 `RmcpClient` 的状态机模型：
 
-```
+```text
 ClientState::Connecting { transport: Option<PendingTransport> }
     |-- initialize() -->
 ClientState::Ready {
@@ -194,7 +194,7 @@ OAuth 凭证存储支持三种模式：
 
 `perform_oauth_login.rs` 实现了完整的 OAuth 2.0 Authorization Code Flow：
 
-```
+```text
 1. 启动本地 HTTP 回调服务器（tiny_http）
    - 默认绑定 127.0.0.1:0（随机端口）
    - 可配置固定端口或自定义 callback URL
@@ -264,7 +264,7 @@ fn elicitation_is_rejected_by_policy(approval_policy: AskForApproval) -> bool {
 
 Elicitation 请求通过 Codex 的事件系统流转：
 
-```
+```text
 MCP Server -> RmcpClient (ElicitationClientService)
     -> ElicitationRequestManager.make_sender()
     -> tx_event.send(Event::ElicitationRequest)
@@ -285,13 +285,13 @@ MCP Server -> RmcpClient (ElicitationClientService)
 
 MCP 工具需要映射为 Responses API 兼容的函数调用名称。Responses API 要求工具名匹配 `^[a-zA-Z0-9_-]+$` 且长度不超过 64 字节。Codex 的命名方案：
 
-```
+```text
 mcp__{server_name}__{tool_name}
 ```
 
 当出现命名冲突时，系统通过追加 SHA1 hash 后缀来消歧：
 
-```
+```text
 // 命名冲突消歧流程：
 1. 原始名称 -> sanitize（非字母数字替换为 _）
 2. 检查命名空间冲突 -> 追加 namespace hash
@@ -321,7 +321,7 @@ MCP Server 返回的工具定义需要经过几层转换才能暴露给模型：
 
 当模型调用一个 MCP 工具时：
 
-```
+```text
 1. parse_tool_name("mcp__github__search_repo")
    -> list_all_tools() 查找
    -> 返回 (server_name: "github", tool_name: "search_repo")
@@ -343,7 +343,7 @@ MCP Server 返回的工具定义需要经过几层转换才能暴露给模型：
 
 Codex 可以作为 MCP Server 运行，允许外部宿主（如 IDE、其他 AI Agent）通过 MCP 协议调用 Codex 的能力。Server 通过 stdio 通信，架构为经典的三任务模型：
 
-```
+```text
 stdin_reader -> incoming_tx -> MessageProcessor -> outgoing_tx -> stdout_writer
 ```
 

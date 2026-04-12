@@ -19,7 +19,7 @@ API 服务层是 Claude Code 与 LLM 后端交互的唯一通道，解决的是�
 
 ### 核心架构
 
-```
+```text
 queryModelWithStreaming() → 内部 queryModel() (~3419行核心编排器)
     ├── withRetry() (重试循环, ~822行)
     ├── getAnthropicClient() (客户端工厂)

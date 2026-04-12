@@ -37,7 +37,7 @@ confidence: high | medium | low
 
 #### 标准操作流程
 
-```
+```text
 用户放入 raw/ 文件（可单个或多个）
     ↓
 ┌─────────────────────────────────────────┐
@@ -144,7 +144,7 @@ confidence: high | medium | low
 
 #### 标准操作流程
 
-```
+```text
 用户提出问题
     ↓
 ┌─────────────────────────────────────────┐
@@ -237,7 +237,7 @@ confidence: high | medium | low
 
 #### 标准操作流程
 
-```
+```text
 用户触发 lint（定期或 ingest/query 后）
     ↓
 ┌─────────────────────────────────────────┐
@@ -327,7 +327,7 @@ confidence: high | medium | low
 
 **流程**：
 
-```
+```text
 用户指出需要编辑的页面
     ↓
 ┌─────────────────────────────────────────┐
@@ -404,7 +404,7 @@ confidence: high | medium | low
 
 **流程**：
 
-```
+```text
 用户提出维护需求
     ↓
 ┌─────────────────────────────────────────┐
@@ -462,7 +462,7 @@ confidence: high | medium | low
 
 **维护类型决策树**：
 
-```
+```text
 需要维护吗？
     │
     ├─ 页面太多，找不到内容？
@@ -548,6 +548,21 @@ confidence: high | medium | low
 ✅ 正确：node1["核心模块"]
 ✅ 正确：node1["权限系统（详见权限系统文档）"]
 ```
+
+### 代码块语言标识规范
+
+**所有代码块必须显式声明语言**，不允许空 ` ``` ` 代码块。
+
+**规则**：
+- 每个代码块的开头标记必须包含语言标识（如 ` ```python `、` ```mermaid `、` ```json `）
+- 常见语言标识：`text`（纯文本/流程图）、`python`、`javascript`、`typescript`、`bash`、`json`、`yaml`、`mermaid`、`go`、`rust`
+- 无法确定语言时使用 ` ```text ` 而非留空
+
+**示例**：
+- ❌ 错误：` ``` ` some code here ` ``` `
+- ✅ 正确：` ```text ` some code here ` ``` `
+
+**检查工具**：`python3 scripts/lint-codeblock-lang.py <文件列表>`
 
 ### 内容规范
 

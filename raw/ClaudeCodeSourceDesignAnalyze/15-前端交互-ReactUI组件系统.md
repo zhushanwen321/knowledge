@@ -12,7 +12,7 @@
 **文件**: `src/entrypoints/cli.tsx`
 
 **CLI 命令**：
-```
+```bash
 claude                          # 启动交互式会话
 claude -p "prompt"              # 执行提示
 claude --version                # 显示版本
@@ -815,7 +815,7 @@ const [store] = useState(() => createStore(initialState, onChangeAppState))
 ```
 
 `AppStateProvider` 提供的 Context 层级：
-```
+```text
 AppStateProvider
 ├── AppStoreContext (提供 AppStateStore 实例)
 ├── HasAppStateContext (防止嵌套)

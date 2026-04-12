@@ -4,7 +4,7 @@
 
 OpenCode 的 TUI 层基于 Bubble Tea 框架构建，采用 Elm 架构的 Model-Update-View 三元组。整体结构分为四层：
 
-```
+```text
 appModel（根 Model，消息路由中枢）
   ├── page 层（ChatPage / LogsPage，各自持有 layout）
   │     └── layout 层（SplitPaneLayout 管理面板划分）
@@ -22,7 +22,7 @@ appModel（根 Model，消息路由中枢）
 
 Elm 架构的核心循环是：
 
-```
+```text
 Model（状态）──View──> 渲染输出
   ^                        |
   |                        v
@@ -201,7 +201,7 @@ SetSize 的尺寸分配逻辑：
 
 渲染时的布局拼装：
 
-```
+```text
 ┌──────────────────────┬─────────────┐
 │   左面板 70%         │ 右面板 30%   │  90% 高度
 │   （消息列表）       │ （侧边栏）   │
@@ -624,7 +624,7 @@ func (p *chatPage) View() string {
 
 布局从右到左拼装：
 
-```
+```text
 [ctrl+? help] [Context: 110K, Cost: $0.50] [状态消息/空白] [E 3 W 1] [Claude Sonnet]
 ```
 

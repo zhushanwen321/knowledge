@@ -19,7 +19,7 @@ Bridge 系统是 Claude Code 实现 **Remote Control（远程控制）** 功能�
 
 ### 核心架构
 
-```
+```text
 Claude.ai Server (Environments API + Work Queue Redis Streams + Session Ingress/CCR)
          │                                    │
          │  HTTPS (poll/work/stop)            │  WebSocket (v1) / SSE (v2 CCR)
@@ -100,7 +100,7 @@ Claude.ai Server (Environments API + Work Queue Redis Streams + Session Ingress/
 
 ### 认证链路
 
-```
+```text
 用户登录 → OAuth Token (claude.ai)
   → Bridge 注册 → Environment Secret (base64url JSON)
     → Work Secret → Session Ingress Token (JWT, sk-ant-si-*)

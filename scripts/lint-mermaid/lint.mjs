@@ -27,6 +27,7 @@ mermaid.initialize({
 const JSDOM_LIMITATION_PATTERNS = [
   'getBBox is not a function',
   'getComputedTextLength is not a function',
+  'getTotalLength is not a function',
   'getContext is not a function',
   'Could not create canvas',
   'Cannot read properties of undefined (reading',

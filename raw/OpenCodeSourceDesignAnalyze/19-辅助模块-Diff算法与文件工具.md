@@ -39,7 +39,7 @@ type DiffLine struct {
 
 `HighlightIntralineChanges` 在 Removed+Added 连续行对上执行字符级 diff：
 
-```
+```text
 Removed: fmt.Println("old")
 Added:   fmt.Println("new")
          ^^^^^^^^^^^^^^^^ --- 相同部分
@@ -67,7 +67,7 @@ Added:   fmt.Println("new")
 3. **在 segment 范围内叠加高亮色**：插入 `ESC[38;2;R;G;Bm`（前景）和 `ESC[48;2;R;G;Bm`（背景）
 4. **segment 结束后恢复原始序列**：重置前背景色，然后重写原始 ANSI 序列恢复语法高亮
 
-```
+```text
 原始: [语法高亮ANSI][正常文本][语法高亮ANSI][更多文本]
 叠加: [语法高亮ANSI][正常文本][差异高亮ANSI][差异文本][重置][恢复语法高亮ANSI][更多文本]
 ```
@@ -82,7 +82,7 @@ Added:   fmt.Println("new")
 
 ### 1.6 并排渲染管线
 
-```
+```text
 ParseUnifiedDiff → HighlightIntralineChanges → pairLines → renderLeftColumn/renderRightColumn
 ```
 
@@ -102,7 +102,7 @@ ParseUnifiedDiff → HighlightIntralineChanges → pairLines → renderLeftColum
 
 OpenCode 定义了一种面向 AI 的自定义补丁格式：
 
-```
+```text
 *** Begin Patch
 *** Add File: newfile.go
 +package main
@@ -165,7 +165,7 @@ graph TB
 
 `parseUpdateFile` 中对 `@@ ` 上下文行的搜索有一个值得注意的"四轮扫描"设计：
 
-```
+```text
 第1轮：fileLines[0:index] 中精确匹配
 第2轮：fileLines[index:] 中精确匹配
 第3轮：fileLines[0:index] 中 TrimSpace 匹配（fuzz++）

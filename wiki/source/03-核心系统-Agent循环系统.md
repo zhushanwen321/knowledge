@@ -92,7 +92,7 @@ export type AgentDefinition =
 
 #### 分叉消息构建
 
-```
+```text
 Fork 消息 = [...原始历史, 完整AssistantMessage(所有tool_use), UserMessage(placeholder结果 + directive)]
 
 所有分叉子 Agent 共享相同的 placeholder 结果文本：
@@ -133,7 +133,7 @@ Fork 消息 = [...原始历史, 完整AssistantMessage(所有tool_use), UserMess
 
 **目录**: `src/tasks/LocalAgentTask/`
 
-```
+```text
 AgentTool 调用
     │
     ▼
@@ -172,7 +172,7 @@ AgentTool 调用
 **目录**: `src/tasks/RemoteAgentTask/`
 
 通过 Bridge 执行：
-```
+```text
 本地请求 → Bridge → 远程会话 → 执行 → 返回结果
               ↑
               └─ sessionRunner.ts (进程生成)
@@ -304,7 +304,7 @@ type TrackedTool = {
 
 **核心函数**: `runTools()`
 
-```
+```text
 1. 分区：并发安全 vs 非并发安全（partitionToolCalls）
 2. 并发执行并发安全工具（runToolsConcurrently）
    - contextModifier 延迟应用，避免竞态
@@ -316,7 +316,7 @@ type TrackedTool = {
 
 **5 层权限防线**：
 
-```
+```text
 1. validateInput() ── 工具级输入验证
        ↓ (失败则拒绝)
 2. checkPermissions() ── 工具级权限检查
@@ -417,7 +417,7 @@ export type Message =
 
 #### Prompt Too Long 恢复
 
-```
+```text
 1. Collapse Drain (上下文折叠排空)
    └─ 提交已完成的折叠
    └─ 如果 committed > 0，重试
@@ -430,7 +430,7 @@ export type Message =
 
 #### Max Output Tokens 恢复
 
-```
+```text
 1. 首次：升级到 64K 输出 (ESCALATED_MAX_TOKENS)
 2. 后续：注入恢复消息，最多 3 次
 3. 耗尽：产出错误
@@ -438,7 +438,7 @@ export type Message =
 
 #### 模型 Fallback
 
-```
+```text
 主模型不可用或触发错误
   → 切换到备用模型 (fallbackModel)
   → 清空状态 (assistantMessages/toolResults/toolUseBlocks)

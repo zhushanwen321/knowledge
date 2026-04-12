@@ -51,7 +51,7 @@ pub struct Shell {
 
 Shell 检测的核心逻辑在 `shell_detect.rs`（两个版本：`core/src/` 和 `shell-command/src/`）。路径发现采用分层回退策略：
 
-```
+```text
 1. 用户提供的显式路径（model 指定）
    ↓ 如果不存在
 2. 系统默认 Shell（Unix: getpwuid_r 读取 passwd；Windows: PowerShell）
@@ -94,7 +94,7 @@ login shell 的 `-l` 标志会加载 `.zshrc`/`.bashrc` 等用户配置文件，
 
 ### 3.2 解析流程
 
-```
+```text
 parse_command(command)
   │
   ├─ 尝试 parse_shell_lc_commands()  ← bash/zsh -lc "script" 形式
@@ -173,7 +173,7 @@ pub const UTF8_OUTPUT_PREFIX: &str =
 
 命令安全分为三层判定：
 
-```
+```text
 is_known_safe_command(command)
   │
   ├─ Windows 平台: is_safe_command_windows()
@@ -240,7 +240,7 @@ Windows 采用更保守的策略。`is_safe_command_windows()` 只接受 PowerSh
 
 快照文件是一个 Shell 脚本，包含以下段落：
 
-```
+```text
 # Snapshot file
 # Unset all aliases to avoid conflicts with functions
 unalias -a 2>/dev/null || true
@@ -258,7 +258,7 @@ unalias -a 2>/dev/null || true
 
 ### 5.3 快照流程
 
-```
+```text
 ShellSnapshot::start_snapshotting()
   │
   ├─ 创建 watch channel
@@ -290,7 +290,7 @@ ShellSnapshot::start_snapshotting()
 
 ### 6.2 架构概览
 
-```
+```text
 ┌─────────────────────────────────────────────────┐
 │ EscalateServer（父进程侧）                       │
 │                                                   │
@@ -331,7 +331,7 @@ ShellSnapshot::start_snapshotting()
 
 **第二层（Stream，请求/响应）**：
 
-```
+```text
 Client → Server:  EscalateRequest { file, argv, workdir, env }
 Server → Client:  EscalateResponse { action: Run | Escalate | Deny }
 
@@ -413,7 +413,7 @@ pub struct SpawnedProcess {
 
 `ProcessHandle` 管理进程的完整生命周期：
 
-```
+```text
 创建 → 运行中 → 请求终止(request_terminate) → 终止(terminate) → Drop
 ```
 
